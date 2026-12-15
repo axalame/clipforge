@@ -170,7 +170,7 @@
       <div class="panel-header">
         <span>{{ t('rotate_title') }}</span>
       </div>
-      <div style="display:flex; gap:10px; margin-bottom:16px;">
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
         <n-button :secondary="rotateForm.angle !== 90" :type="rotateForm.angle === 90 ? 'primary' : 'default'" @click="rotateForm.angle = 90">{{ t('rot_90_cw') }}</n-button>
         <n-button :secondary="rotateForm.angle !== 180" :type="rotateForm.angle === 180 ? 'primary' : 'default'" @click="rotateForm.angle = 180">{{ t('rot_180') }}</n-button>
         <n-button :secondary="rotateForm.angle !== 270" :type="rotateForm.angle === 270 ? 'primary' : 'default'" @click="rotateForm.angle = 270">{{ t('rot_270') }}</n-button>
@@ -192,7 +192,7 @@
           <n-slider v-model:value="fpsForm.fps" :min="10" :max="120" :step="1" style="flex:1;" />
           <n-input-number v-model:value="fpsForm.fps" :min="1" :max="240" style="width:90px;" />
         </div>
-        <div style="display:flex; gap:6px; margin-top:8px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
           <n-button size="tiny" secondary @click="fpsForm.fps = 24">{{ t('fps_24') }}</n-button>
           <n-button size="tiny" secondary @click="fpsForm.fps = 30">{{ t('fps_30') }}</n-button>
           <n-button size="tiny" secondary @click="fpsForm.fps = 60">{{ t('fps_60') }}</n-button>

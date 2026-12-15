@@ -42,6 +42,8 @@
             playsinline
             muted
             loop
+            @timeupdate="onStageVideoTimeUpdate"
+            @seeked="onStageVideoTimeUpdate"
             @error="onVideoError"
           ></video>
 
@@ -373,6 +375,46 @@
         </div>
       </div>
 
+      <!-- Time Source (Auto PC clock vs Manual date/time) -->
+      <div v-if="!isVideoPtsFormat" class="form-field" style="margin-bottom:14px;">
+        <label class="field-label">{{ t('ts_source_label') }}</label>
+        <div class="studio-subtabs" style="margin-bottom:4px;">
+          <button
+            type="button"
+            class="subtab-btn"
+            :class="{ 'is-active': tsForm.time_mode === 'auto' }"
+            @click="tsForm.time_mode = 'auto'"
+          >
+            {{ t('ts_source_auto') }}
+          </button>
+          <button
+            type="button"
+            class="subtab-btn"
+            :class="{ 'is-active': tsForm.time_mode === 'manual' }"
+            @click="tsForm.time_mode = 'manual'"
+          >
+            {{ t('ts_source_manual') }}
+          </button>
+        </div>
+
+        <div v-if="tsForm.time_mode === 'manual'" class="form-field" style="background:var(--bg-panel-subtle); padding:12px; border-radius:6px; border:1px solid var(--border-color);">
+          <label class="field-label">{{ t('ts_manual_datetime_label') }}</label>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <n-date-picker
+              v-model:value="tsForm.manual_datetime"
+              type="datetime"
+              style="flex:1;"
+            />
+            <n-button secondary @click="tsForm.manual_datetime = Date.now()">
+              {{ t('ts_set_now') }}
+            </n-button>
+          </div>
+          <div style="font-size:11px; color:var(--text-sub); margin-top:6px;">
+            {{ t('ts_manual_datetime_hint') }}
+          </div>
+        </div>
+      </div>
+
       <!-- Preset Formats and Live Preview -->
       <div class="form-field" style="margin-bottom:16px; background:var(--bg-panel-subtle); padding:12px; border-radius:6px; border:1px solid var(--border-color);">
         <label class="field-label">{{ t('ts_presets_title') }}</label>
@@ -403,7 +445,7 @@
           {{ t('selected_zone') }} {{ blurForm.w }}×{{ blurForm.h }} px (X: {{ blurForm.x }}, Y: {{ blurForm.y }})
         </n-tag>
       </div>
-      <div style="display:flex; gap:10px; margin-bottom:14px;">
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
         <n-button :secondary="blurForm.effect !== 'blur'" :type="blurForm.effect === 'blur' ? 'primary' : 'default'" @click="blurForm.effect = 'blur'">{{ t('blur_box') }}</n-button>
         <n-button :secondary="blurForm.effect !== 'pixelate'" :type="blurForm.effect === 'pixelate' ? 'primary' : 'default'" @click="blurForm.effect = 'pixelate'">{{ t('blur_pixelate') }}</n-button>
       </div>
@@ -467,6 +509,7 @@ import {
   NFlex,
   NSwitch,
   NColorPicker,
+  NDatePicker,
   useMessage,
 } from "naive-ui";
 import { useQueueStore } from "@/stores/queue";
@@ -483,14 +526,37 @@ const subFx = ref<"watermark" | "text" | "timestamp" | "blur" | "pip">("watermar
 const colorPresets = ["#ffffff", "#facc15", "#ef4444", "#10b981", "#38bdf8", "#a855f7", "#000000"];
 
 const currentClock = ref(new Date());
+const stageVideoTime = ref(0);
 let clockTimer: any = null;
 
+const onStageVideoTimeUpdate = (e: Event) => {
+  const v = e.target as HTMLVideoElement | null;
+  if (v && !isNaN(v.currentTime)) {
+    stageVideoTime.value = v.currentTime;
+  }
+};
+
+const isVideoPtsFormat = computed(() => {
+  const fmt = tsForm.value?.format || "";
+  return fmt.includes("pts") || fmt.includes("hms");
+});
+
 const liveFormattedTimestamp = computed(() => {
-  const d = currentClock.value || new Date();
   const fmt = tsForm.value?.format || "%Y-%m-%d %H:%M:%S";
   if (fmt.includes("pts") || fmt.includes("hms")) {
-    return "00:00:00.00";
+    const s = Math.max(0, stageVideoTime.value || 0);
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = Math.floor(s % 60);
+    const cs = Math.floor((s % 1) * 100);
+    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
   }
+
+  const d =
+    tsForm.value.time_mode === "manual"
+      ? new Date((tsForm.value.manual_datetime || Date.now()) + Math.floor((stageVideoTime.value || 0) * 1000))
+      : currentClock.value || new Date();
+
   const Y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
@@ -531,6 +597,8 @@ const textForm = ref({
 
 const tsForm = ref({
   format: "%Y-%m-%d %H:%M:%S",
+  time_mode: "auto" as "auto" | "manual",
+  manual_datetime: Date.now(),
   fontsize: 32,
   color: "#ffffff",
   use_box: true,
@@ -931,6 +999,10 @@ const buildParams = (op: string) => {
     p.use_box = !!textForm.value.use_box;
   } else if (op === "add_timestamp") {
     p.format = tsForm.value.format;
+    p.time_mode = tsForm.value.time_mode;
+    if (tsForm.value.time_mode === "manual") {
+      p.start_timestamp = Math.floor((tsForm.value.manual_datetime || Date.now()) / 1000);
+    }
     p.fontsize = tsForm.value.fontsize;
     p.color = tsForm.value.color;
     p.position = tsForm.value.position;

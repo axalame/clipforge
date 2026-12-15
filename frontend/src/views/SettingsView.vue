@@ -527,12 +527,24 @@ const setAppLang = (lang: string) => {
   appStore.setLanguage(lang);
 };
 
+const detectSource = (pathVal?: string, fallbackName?: string): "builtin" | "path" | "custom" => {
+  const p = (pathVal || "").trim();
+  if (!p || p === "PATH" || p === fallbackName) return "path";
+  if (p.toLowerCase().includes("clipforge\\bin") || p.toLowerCase().includes("clipforge/bin")) {
+    return "builtin";
+  }
+  return "custom";
+};
+
 const loadConfig = async () => {
   isRefreshingConfig.value = true;
   try {
     const data: any = await apiClient.getConfig();
     if (data) {
       config.value = { ...config.value, ...data };
+      ytdlpSource.value = detectSource(data.tools?.ytdlp?.path || data.ytdlp_path, "yt-dlp");
+      denoSource.value = detectSource(data.tools?.deno?.path || data.deno_path, "deno");
+      ffmpegSource.value = detectSource(data.tools?.ffmpeg?.path || data.ffmpeg_dir, "ffmpeg");
     }
     await configStore.fetchConfig();
   } catch (e) {
@@ -599,12 +611,13 @@ const downloadAllTools = async () => {
 
 const checkYtdlpUpdate = async () => {
   isCheckingUpdate.value = true;
+  configStore.downloadProgress.ytdlp = { percent: 0, message: "" };
   try {
     const res = await apiClient.updateYtdlp();
     if (res.ok) {
       message.success(res.msg || t("msg_ytdlp_actual"));
     } else {
-      message.info(res.msg || t("msg_check_finished"));
+      message.error(res.msg || t("msg_check_finished"));
     }
     await loadConfig();
   } catch (e: any) {
@@ -616,12 +629,13 @@ const checkYtdlpUpdate = async () => {
 
 const checkDenoUpdate = async () => {
   isCheckingDenoUpdate.value = true;
+  configStore.downloadProgress.deno = { percent: 0, message: "" };
   try {
     const res = await apiClient.checkDenoUpdate();
     if (res.ok) {
       message.success(res.msg || t("msg_deno_actual"));
     } else {
-      message.info(res.msg || t("msg_deno_finished"));
+      message.error(res.msg || t("msg_deno_finished"));
     }
     await loadConfig();
   } catch (e: any) {
@@ -633,16 +647,13 @@ const checkDenoUpdate = async () => {
 
 const checkFfmpegUpdate = async () => {
   isCheckingFfmpegUpdate.value = true;
+  configStore.downloadProgress.ffmpeg = { percent: 0, message: "" };
   try {
     const res = await apiClient.checkFfmpegUpdate();
     if (res.ok) {
-      if (res.is_latest) {
-        message.success(res.msg || t("msg_ffmpeg_actual"));
-      } else {
-        message.info(res.msg || t("msg_ffmpeg_update_avail"));
-      }
+      message.success(res.msg || t("msg_ffmpeg_actual"));
     } else {
-      message.warning(res.msg || t("msg_ffmpeg_finished"));
+      message.error(res.msg || t("msg_ffmpeg_finished"));
     }
     await loadConfig();
   } catch (e: any) {

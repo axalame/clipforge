@@ -126,7 +126,7 @@ pub fn get_media_info(filepath: &str) -> Value {
         "path": filepath,
         "size_bytes": size_bytes,
         "size_mb": size_mb,
-        "duration": (duration_sec * 10.0).round() / 10.0,
+        "duration": (duration_sec * 1000.0).round() / 1000.0,
         "duration_str": format_duration(duration_sec),
         "bitrate_kbps": bitrate.round() as i64,
         "format_name": format_name,

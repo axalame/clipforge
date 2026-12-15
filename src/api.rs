@@ -151,13 +151,109 @@ impl Api {
         }
     }
 
+    fn fetch_latest_github_tag(repo: &str) -> Option<String> {
+        let url = format!("https://github.com/{}/releases/latest", repo);
+        let mut cmd = Command::new("curl.exe");
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.args(["-sI", "--max-time", "8", "-H", "User-Agent: ClipForge-App", &url]);
+
+        let out = cmd.output().ok()?;
+        let headers = String::from_utf8_lossy(&out.stdout);
+        for line in headers.lines() {
+            let lower = line.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("location:") {
+                let _ = rest;
+                if let Some((_, val)) = line.split_once(':') {
+                    if let Some((_, tag)) = val.trim().rsplit_once("/tag/") {
+                        let clean = tag.trim().trim_start_matches('v').to_string();
+                        if !clean.is_empty() {
+                            return Some(clean);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn find_file_recursive(dir: &Path, target_name: &str) -> Option<std::path::PathBuf> {
+        let entries = std::fs::read_dir(dir).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(found) = Self::find_file_recursive(&path, target_name) {
+                    return Some(found);
+                }
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case(target_name))
+                .unwrap_or(false)
+            {
+                return Some(path);
+            }
+        }
+        None
+    }
+
     fn update_ytdlp(&self) -> Value {
         let cfg = AppConfig::load();
+        let tools = cfg.validate_tools();
+        let local_ver = tools["ytdlp"]["version"].as_str().unwrap_or("").trim().to_string();
+        let channel = cfg.ytdlp_channel.trim().to_lowercase();
+        let repo = match channel.as_str() {
+            "nightly" => "yt-dlp/yt-dlp-nightly-builds",
+            "master" => "yt-dlp/yt-dlp-master-builds",
+            _ => "yt-dlp/yt-dlp",
+        };
+
+        if let Some(remote_ver) = Self::fetch_latest_github_tag(repo) {
+            if !local_ver.is_empty() && local_ver == remote_ver {
+                return json!({
+                    "ok": true,
+                    "is_latest": true,
+                    "updated": false,
+                    "version": local_ver,
+                    "msg": format!("Установлена актуальная версия yt-dlp ({})", local_ver)
+                });
+            }
+
+            self.emit_component_progress(
+                "ytdlp",
+                &format!("Найдена новая версия yt-dlp {}, скачивание...", remote_ver),
+                5,
+            );
+            let bin_dir = AppConfig::get_tools_dir();
+            let _ = std::fs::create_dir_all(&bin_dir);
+            let temp_dir = std::env::temp_dir().join("clipforge_component_downloads");
+            let _ = std::fs::create_dir_all(&temp_dir);
+
+            return match self.install_ytdlp(&bin_dir, &temp_dir) {
+                Ok(mut val) => {
+                    val["is_latest"] = json!(false);
+                    val["updated"] = json!(true);
+                    val["remote_version"] = json!(remote_ver);
+                    val
+                }
+                Err(e) => {
+                    self.emit_component_progress("ytdlp", &format!("Ошибка: {}", e), 0);
+                    json!({ "ok": false, "msg": format!("Не удалось обновить yt-dlp: {}", e) })
+                }
+            };
+        }
+
+        // Fallback to yt-dlp self-update if GitHub redirect lookup failed
         let exe = cfg.ytdlp_exe();
         let mut cmd = Command::new(&exe);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.arg("-U");
+        let update_target = match channel.as_str() {
+            "nightly" => "nightly",
+            "master" => "master",
+            _ => "stable",
+        };
+        cmd.args(["--update-to", update_target]);
 
         match cmd.output() {
             Ok(out) => {
@@ -168,7 +264,8 @@ impl Api {
                 } else {
                     stderr.trim().to_string()
                 };
-                json!({ "ok": out.status.success(), "msg": msg })
+                let is_latest = msg.contains("is up to date");
+                json!({ "ok": out.status.success(), "is_latest": is_latest, "updated": !is_latest && out.status.success(), "msg": msg })
             }
             Err(e) => json!({ "ok": false, "msg": format!("Не удалось запустить обновление: {}", e) }),
         }
@@ -176,6 +273,46 @@ impl Api {
 
     fn check_deno_update(&self) -> Value {
         let cfg = AppConfig::load();
+        let tools = cfg.validate_tools();
+        let local_ver_raw = tools["deno"]["version"].as_str().unwrap_or("").trim().to_string();
+        let local_ver = local_ver_raw.split_whitespace().next().unwrap_or("").trim_start_matches('v').to_string();
+
+        if let Some(remote_ver) = Self::fetch_latest_github_tag("denoland/deno") {
+            if !local_ver.is_empty() && local_ver == remote_ver {
+                return json!({
+                    "ok": true,
+                    "is_latest": true,
+                    "updated": false,
+                    "version": local_ver,
+                    "msg": format!("Установлена актуальная версия Deno JS ({})", local_ver)
+                });
+            }
+
+            self.emit_component_progress(
+                "deno",
+                &format!("Найдена новая версия Deno JS v{}, скачивание...", remote_ver),
+                5,
+            );
+            let bin_dir = AppConfig::get_tools_dir();
+            let _ = std::fs::create_dir_all(&bin_dir);
+            let temp_dir = std::env::temp_dir().join("clipforge_component_downloads");
+            let _ = std::fs::create_dir_all(&temp_dir);
+
+            return match self.install_deno(&bin_dir, &temp_dir) {
+                Ok(mut val) => {
+                    val["is_latest"] = json!(false);
+                    val["updated"] = json!(true);
+                    val["remote_version"] = json!(remote_ver);
+                    val
+                }
+                Err(e) => {
+                    self.emit_component_progress("deno", &format!("Ошибка: {}", e), 0);
+                    json!({ "ok": false, "msg": format!("Не удалось обновить Deno JS: {}", e) })
+                }
+            };
+        }
+
+        // Fallback to built-in `deno upgrade`
         let exe = cfg.deno_exe();
         let mut cmd = Command::new(&exe);
         #[cfg(windows)]
@@ -196,6 +333,7 @@ impl Api {
                 json!({
                     "ok": out.status.success(),
                     "is_latest": is_latest,
+                    "updated": !is_latest && out.status.success(),
                     "msg": clean_msg
                 })
             }
@@ -211,7 +349,7 @@ impl Api {
         let mut cmd = Command::new("curl.exe");
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.args(["-s", "--max-time", "5", "https://www.gyan.dev/ffmpeg/builds/release-version"]);
+        cmd.args(["-s", "--max-time", "8", "https://www.gyan.dev/ffmpeg/builds/release-version"]);
 
         match cmd.output() {
             Ok(out) if out.status.success() => {
@@ -219,20 +357,48 @@ impl Api {
                 if remote_ver.is_empty() {
                     return json!({ "ok": false, "msg": "Не удалось получить версию с сервера" });
                 }
-                let is_latest = local_ver.starts_with(&remote_ver);
-                let msg = if is_latest {
-                    format!("Установлена актуальная версия FFmpeg ({})", remote_ver)
-                } else {
-                    format!("Доступна новая версия FFmpeg {} (установлена: {})", remote_ver, local_ver)
-                };
-                json!({
-                    "ok": true,
-                    "is_latest": is_latest,
-                    "remote_version": remote_ver,
-                    "local_version": local_ver,
-                    "msg": msg,
-                    "url": "https://www.gyan.dev/ffmpeg/builds/"
-                })
+                let is_latest = !local_ver.is_empty() && local_ver.starts_with(&remote_ver);
+                if is_latest {
+                    return json!({
+                        "ok": true,
+                        "is_latest": true,
+                        "updated": false,
+                        "remote_version": remote_ver,
+                        "local_version": local_ver,
+                        "msg": format!("Установлена актуальная версия FFmpeg ({})", remote_ver)
+                    });
+                }
+
+                // New version found -> automatically download & install
+                self.emit_component_progress(
+                    "ffmpeg",
+                    &format!("Найдена новая версия FFmpeg {}, начинаю загрузку...", remote_ver),
+                    5,
+                );
+                let bin_dir = AppConfig::get_tools_dir();
+                let _ = std::fs::create_dir_all(&bin_dir);
+                let temp_dir = std::env::temp_dir().join("clipforge_component_downloads");
+                let _ = std::fs::create_dir_all(&temp_dir);
+
+                match self.install_ffmpeg(&bin_dir, &temp_dir) {
+                    Ok(mut val) => {
+                        val["is_latest"] = json!(false);
+                        val["updated"] = json!(true);
+                        val["remote_version"] = json!(remote_ver);
+                        val["local_version"] = json!(local_ver);
+                        val
+                    }
+                    Err(e) => {
+                        self.emit_component_progress("ffmpeg", &format!("Ошибка: {}", e), 0);
+                        json!({
+                            "ok": false,
+                            "is_latest": false,
+                            "remote_version": remote_ver,
+                            "local_version": local_ver,
+                            "msg": format!("Найдена версия FFmpeg {}, но не удалось установить: {}", remote_ver, e)
+                        })
+                    }
+                }
             }
             Ok(_) => json!({ "ok": false, "msg": "Сервер обновлений FFmpeg временно недоступен" }),
             Err(e) => json!({ "ok": false, "msg": format!("Ошибка проверки: {}", e) }),
@@ -506,8 +672,8 @@ impl Api {
 
     fn install_ytdlp(&self, bin_dir: &Path, _temp_dir: &Path) -> Result<Value, String> {
         let cfg = AppConfig::load();
-        let channel = cfg.ytdlp_channel.trim();
-        let repo = match channel {
+        let channel = cfg.ytdlp_channel.trim().to_lowercase();
+        let repo = match channel.as_str() {
             "nightly" => "yt-dlp/yt-dlp-nightly-builds",
             "master" => "yt-dlp/yt-dlp-master-builds",
             _ => "yt-dlp/yt-dlp",
@@ -626,29 +792,78 @@ impl Api {
         let _ = std::fs::remove_file(&temp_ffmpeg);
         let _ = std::fs::remove_file(&temp_ffprobe);
 
-        // Primary source: exact implementation from imsyy/yt-dlp-gui
-        // Prebuilt standalone static binaries from eugeneware/ffmpeg-static
-        let ffmpeg_url = "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-win32-x64";
-        let ffprobe_url = "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffprobe-win32-x64";
+        // Primary source: latest official release essentials from gyan.dev (matches release-version check)
+        let gyan_url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+        let temp_zip = temp_dir.join("ffmpeg_gyan.download.zip");
+        let extract_dir = temp_dir.join("ffmpeg_gyan_extract");
+
+        let _ = std::fs::remove_file(&temp_zip);
+        let _ = std::fs::remove_dir_all(&extract_dir);
 
         let primary_res: Result<(), String> = (|| {
-            // [1/2] Download & verify FFmpeg (0% .. 48%)
+            self.download_file_with_curl(
+                "ffmpeg",
+                gyan_url,
+                &temp_zip,
+                600,
+                114.0,
+                5,
+                80,
+                "Скачивание FFmpeg + FFprobe",
+            )?;
+
+            self.emit_component_progress("ffmpeg", "Распаковка архива FFmpeg...", 84);
+            Self::extract_archive_zip(&temp_zip, &extract_dir)?;
+
+            let src_ffmpeg = Self::find_file_recursive(&extract_dir, "ffmpeg.exe")
+                .ok_or_else(|| "ffmpeg.exe не найден внутри архива".to_string())?;
+            let src_ffprobe = Self::find_file_recursive(&extract_dir, "ffprobe.exe")
+                .ok_or_else(|| "ffprobe.exe не найден внутри архива".to_string())?;
+
+            self.emit_component_progress("ffmpeg", "Копирование и проверка FFmpeg...", 92);
+            let _ = std::fs::copy(&src_ffmpeg, &temp_ffmpeg);
+            let _ = std::fs::copy(&src_ffprobe, &temp_ffprobe);
+
+            let _ = std::fs::remove_file(&temp_zip);
+            let _ = std::fs::remove_dir_all(&extract_dir);
+
+            Self::verify_executable(&temp_ffmpeg, "-version")
+                .map_err(|e| format!("FFmpeg поврежден или не запускается: {}", e))?;
+            Self::verify_executable(&temp_ffprobe, "-version")
+                .map_err(|e| format!("FFprobe поврежден или не запускается: {}", e))?;
+
+            self.emit_component_progress("ffmpeg", "Сохранение FFmpeg & FFprobe...", 97);
+            Self::replace_executable(&temp_ffmpeg, &target_ffmpeg)?;
+            Self::replace_executable(&temp_ffprobe, &target_ffprobe)?;
+
+            Ok(())
+        })();
+
+        // Fallback strategy: standalone prebuilt static binaries from eugeneware/ffmpeg-static
+        if primary_res.is_err() {
+            let _ = std::fs::remove_file(&temp_zip);
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            let _ = std::fs::remove_file(&temp_ffmpeg);
+            let _ = std::fs::remove_file(&temp_ffprobe);
+
+            self.emit_component_progress("ffmpeg", "Резервная загрузка FFmpeg...", 10);
+            let ffmpeg_url = "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-win32-x64";
+            let ffprobe_url = "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffprobe-win32-x64";
+
             self.download_file_with_curl(
                 "ffmpeg",
                 ffmpeg_url,
                 &temp_ffmpeg,
                 300,
                 78.9,
-                0,
-                48,
-                "[1/2] Скачивание FFmpeg",
+                10,
+                50,
+                "[Резерв 1/2] Скачивание FFmpeg",
             )?;
 
-            self.emit_component_progress("ffmpeg", "Проверка FFmpeg...", 49);
             Self::verify_executable(&temp_ffmpeg, "-version")
                 .map_err(|e| format!("FFmpeg поврежден или не запускается: {}", e))?;
 
-            // [2/2] Download & verify FFprobe (50% .. 95%)
             self.download_file_with_curl(
                 "ffmpeg",
                 ffprobe_url,
@@ -657,79 +872,14 @@ impl Api {
                 78.8,
                 50,
                 95,
-                "[2/2] Скачивание FFprobe",
-            )?;
-
-            self.emit_component_progress("ffmpeg", "Проверка FFprobe...", 96);
-            Self::verify_executable(&temp_ffprobe, "-version")
-                .map_err(|e| format!("FFprobe поврежден или не запускается: {}", e))?;
-
-            self.emit_component_progress("ffmpeg", "Сохранение FFmpeg & FFprobe...", 98);
-            Self::replace_executable(&temp_ffmpeg, &target_ffmpeg)?;
-            Self::replace_executable(&temp_ffprobe, &target_ffprobe)?;
-
-            Ok(())
-        })();
-
-        // Fallback strategy if direct download fails: use fast ffbinaries prebuilt zips
-        if primary_res.is_err() {
-            let _ = std::fs::remove_file(&temp_ffmpeg);
-            let _ = std::fs::remove_file(&temp_ffprobe);
-
-            self.emit_component_progress("ffmpeg", "Резервная загрузка FFmpeg...", 10);
-            let ffbin_ffmpeg_url = "https://github.com/ffbinaries/ffbinaries-prebuilt/releases/download/v6.1/ffmpeg-6.1-win-64.zip";
-            let ffbin_ffprobe_url = "https://github.com/ffbinaries/ffbinaries-prebuilt/releases/download/v6.1/ffprobe-6.1-win-64.zip";
-
-            let temp_ffmpeg_zip = temp_dir.join("ffmpeg_fb.download.zip");
-            let temp_ffprobe_zip = temp_dir.join("ffprobe_fb.download.zip");
-            let extract_ffmpeg_dir = temp_dir.join("ffmpeg_fb_extract");
-            let extract_ffprobe_dir = temp_dir.join("ffprobe_fb_extract");
-
-            let _ = std::fs::remove_file(&temp_ffmpeg_zip);
-            let _ = std::fs::remove_file(&temp_ffprobe_zip);
-            let _ = std::fs::remove_dir_all(&extract_ffmpeg_dir);
-            let _ = std::fs::remove_dir_all(&extract_ffprobe_dir);
-
-            self.download_file_with_curl(
-                "ffmpeg",
-                ffbin_ffmpeg_url,
-                &temp_ffmpeg_zip,
-                300,
-                52.1,
-                10,
-                50,
-                "[Резерв 1/2] Скачивание FFmpeg",
-            )?;
-
-            self.download_file_with_curl(
-                "ffmpeg",
-                ffbin_ffprobe_url,
-                &temp_ffprobe_zip,
-                300,
-                52.1,
-                50,
-                85,
                 "[Резерв 2/2] Скачивание FFprobe",
             )?;
 
-            self.emit_component_progress("ffmpeg", "Распаковка резервных архивов...", 88);
-            Self::extract_archive_zip(&temp_ffmpeg_zip, &extract_ffmpeg_dir)?;
-            Self::extract_archive_zip(&temp_ffprobe_zip, &extract_ffprobe_dir)?;
+            Self::verify_executable(&temp_ffprobe, "-version")
+                .map_err(|e| format!("FFprobe поврежден или не запускается: {}", e))?;
 
-            let src_ffmpeg = extract_ffmpeg_dir.join("ffmpeg.exe");
-            let src_ffprobe = extract_ffprobe_dir.join("ffprobe.exe");
-
-            if !src_ffmpeg.exists() || !src_ffprobe.exists() {
-                return Err("Исполняемые файлы FFmpeg/FFprobe не найдены в архивах".to_string());
-            }
-
-            Self::replace_executable(&src_ffmpeg, &target_ffmpeg)?;
-            Self::replace_executable(&src_ffprobe, &target_ffprobe)?;
-
-            let _ = std::fs::remove_file(&temp_ffmpeg_zip);
-            let _ = std::fs::remove_file(&temp_ffprobe_zip);
-            let _ = std::fs::remove_dir_all(&extract_ffmpeg_dir);
-            let _ = std::fs::remove_dir_all(&extract_ffprobe_dir);
+            Self::replace_executable(&temp_ffmpeg, &target_ffmpeg)?;
+            Self::replace_executable(&temp_ffprobe, &target_ffprobe)?;
         }
 
         self.emit_component_progress("ffmpeg", "Проверка установленных FFmpeg & FFprobe...", 99);

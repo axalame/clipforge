@@ -32,6 +32,8 @@
             playsinline
             style="width:100%; height:100%; object-fit:contain;"
             @timeupdate="onTrimVideoTimeUpdate"
+            @seeked="onTrimVideoTimeUpdate"
+            @loadedmetadata="onTrimVideoTimeUpdate"
             @error="onVideoError"
           ></video>
 
@@ -51,11 +53,11 @@
         </div>
 
         <!-- Marker Fast Actions Bar -->
-        <div v-if="queueStore.activeVideoSrc" style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; background:var(--bg-sidebar); padding:8px 12px; border-radius:6px; border:1px solid var(--border-color);">
+        <div v-if="queueStore.activeVideoSrc" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:12px; background:var(--bg-sidebar); padding:8px 12px; border-radius:6px; border:1px solid var(--border-color);">
           <div style="font-size:12px; color:var(--text-muted); font-family:Consolas, monospace;">
             {{ t('current_frame') }} <b style="color:#34d399;">{{ currentTrimTimeFormatted }}</b>
           </div>
-          <div style="display:flex; gap:10px;">
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
             <n-button size="tiny" secondary type="primary" @click="setTrimStartFromCurrent">
               {{ t('btn_set_start') }}
             </n-button>
@@ -70,25 +72,48 @@
         <div class="panel-header">
           <span>{{ t('trim_params_title') }}</span>
           <n-tag size="small" type="success" round>
-            {{ trimForm.start }} {{ t('sec_unit') }} — {{ trimForm.end }} {{ t('sec_unit') }} ({{ (trimEndTotal).toFixed(1) }} {{ t('sec_unit') }})
+            {{ formatTimecode(trimForm.start) }} — {{ formatTimecode(trimForm.end) }} ({{ trimEndTotal }} {{ t('sec_unit') }})
           </n-tag>
         </div>
-        <div class="form-grid-2" style="margin-bottom:16px;">
+        <div class="form-grid-2" style="margin-bottom:14px;">
           <div class="form-field">
-            <label class="field-label">{{ t('time_start_label') }} {{ trimForm.start }} {{ t('sec_unit') }}</label>
-            <div style="display:flex; gap:10px; align-items:center;">
-              <n-slider v-model:value="trimForm.start" :min="0" :max="Math.max(30, queueStore.selectedMediaInfo?.duration || 120)" :step="0.1" style="flex:1;" />
-              <n-input-number v-model:value="trimForm.start" :min="0" :step="0.1" style="width:90px;" />
+            <label class="field-label">{{ t('time_start_label') }} {{ trimForm.start }} {{ t('sec_unit') }} ({{ formatTimecode(trimForm.start) }})</label>
+            <n-slider v-model:value="trimForm.start" :min="0" :max="maxTrimDuration" :step="0.1" style="margin-bottom:8px;" />
+            <div style="display:flex; gap:8px; align-items:center;">
+              <n-input
+                v-model:value="startTimecodeText"
+                :placeholder="t('trim_timecode_placeholder')"
+                style="flex:1; font-family:Consolas, monospace;"
+                @blur="applyStartTimecode"
+                @keyup.enter="applyStartTimecode"
+              />
+              <n-input-number v-model:value="trimForm.start" :min="0" :max="maxTrimDuration" :step="1" style="width:115px;" @update:value="onStartNumChange" />
             </div>
           </div>
           <div class="form-field">
-            <label class="field-label">{{ t('time_end_label') }} {{ trimForm.end }} {{ t('sec_unit') }}</label>
-            <div style="display:flex; gap:10px; align-items:center;">
-              <n-slider v-model:value="trimForm.end" :min="0" :max="Math.max(30, queueStore.selectedMediaInfo?.duration || 120)" :step="0.1" style="flex:1;" />
-              <n-input-number v-model:value="trimForm.end" :min="0" :step="0.1" style="width:90px;" />
+            <label class="field-label">{{ t('time_end_label') }} {{ trimForm.end }} {{ t('sec_unit') }} ({{ formatTimecode(trimForm.end) }})</label>
+            <n-slider v-model:value="trimForm.end" :min="0" :max="maxTrimDuration" :step="0.1" style="margin-bottom:8px;" />
+            <div style="display:flex; gap:8px; align-items:center;">
+              <n-input
+                v-model:value="endTimecodeText"
+                :placeholder="t('trim_timecode_placeholder')"
+                style="flex:1; font-family:Consolas, monospace;"
+                @blur="applyEndTimecode"
+                @keyup.enter="applyEndTimecode"
+              />
+              <n-input-number v-model:value="trimForm.end" :min="0" :max="maxTrimDuration" :step="1" style="width:115px;" @update:value="onEndNumChange" />
             </div>
           </div>
         </div>
+
+        <div class="form-field" style="display:flex; align-items:center; justify-content:space-between; background:var(--bg-sidebar); padding:10px 14px; border-radius:6px; border:1px solid var(--border-color); margin-bottom:16px;">
+          <div style="padding-right:12px;">
+            <div style="font-size:13px; font-weight:500;">{{ t('trim_accurate_title') }}</div>
+            <div style="font-size:11px; color:var(--text-sub); margin-top:2px;">{{ t('trim_accurate_desc') }}</div>
+          </div>
+          <n-switch v-model:value="trimForm.accurate" size="small" />
+        </div>
+
         <n-flex :size="10">
           <n-button type="primary" @click="runOp('trim')">{{ t('btn_trim_file') }}</n-button>
           <n-button secondary @click="runBatch('trim')">{{ t('btn_trim_queue') }}</n-button>
@@ -107,7 +132,7 @@
           <n-slider v-model:value="splitForm.chunk_duration" :min="5" :max="300" :step="5" style="flex:1;" />
           <n-input-number v-model:value="splitForm.chunk_duration" :min="1" :max="3600" style="width:100px;" />
         </div>
-        <div style="display:flex; gap:6px; margin-top:8px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
           <n-button size="tiny" secondary @click="splitForm.chunk_duration = 15">{{ t('split_15s') }}</n-button>
           <n-button size="tiny" secondary @click="splitForm.chunk_duration = 30">{{ t('split_30s') }}</n-button>
           <n-button size="tiny" secondary @click="splitForm.chunk_duration = 60">{{ t('split_60s') }}</n-button>
@@ -132,7 +157,7 @@
             <n-slider v-model:value="speedForm.speed" :min="0.25" :max="8" :step="0.25" style="flex:1;" />
             <n-input-number v-model:value="speedForm.speed" :min="0.25" :max="10" :step="0.25" style="width:110px;" />
           </div>
-          <div style="display:flex; gap:6px; margin-top:8px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
             <n-button size="tiny" secondary @click="speedForm.speed = 0.5">0.5x</n-button>
             <n-button size="tiny" secondary @click="speedForm.speed = 0.75">0.75x</n-button>
             <n-button size="tiny" secondary @click="speedForm.speed = 1.25">1.25x</n-button>
@@ -207,11 +232,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   NButton,
   NSlider,
+  NInput,
   NInputNumber,
   NTag,
   NFlex,
@@ -233,7 +259,48 @@ const configStore = useConfigStore();
 const subTrim = ref<"trim" | "split" | "speed" | "merge">("trim");
 const currentTrimTime = ref(0);
 
-const trimForm = ref({ start: 0, end: 60 });
+const roundMs = (v: number) => Math.round(Math.max(0, Number(v) || 0) * 1000) / 1000;
+
+const formatTimecode = (s: number) => {
+  if (isNaN(s) || s < 0) return "00:00.000";
+  const totalMs = Math.round(s * 1000);
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const sec = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const min = totalMin % 60;
+  const hrs = Math.floor(totalMin / 60);
+  const base = `${min.toString().padStart(2, "0")}:${sec.toString().padStart(2, "0")}.${ms.toString().padStart(3, "0")}`;
+  return hrs > 0 ? `${hrs.toString().padStart(2, "0")}:${base}` : base;
+};
+
+const parseTimecode = (raw: string): number | null => {
+  const s = raw.trim().replace(",", ".");
+  if (!s) return null;
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    return roundMs(parseFloat(s));
+  }
+  const parts = s.split(":");
+  if (parts.length === 2) {
+    const m = Number(parts[0]);
+    const sec = Number(parts[1]);
+    if (!isNaN(m) && !isNaN(sec) && m >= 0 && sec >= 0) {
+      return roundMs(m * 60 + sec);
+    }
+  } else if (parts.length === 3) {
+    const h = Number(parts[0]);
+    const m = Number(parts[1]);
+    const sec = Number(parts[2]);
+    if (!isNaN(h) && !isNaN(m) && !isNaN(sec) && h >= 0 && m >= 0 && sec >= 0) {
+      return roundMs(h * 3600 + m * 60 + sec);
+    }
+  }
+  return null;
+};
+
+const trimForm = ref({ start: 0, end: 60, accurate: false });
+const startTimecodeText = ref("00:00.000");
+const endTimecodeText = ref("01:00.000");
 const splitForm = ref({ chunk_duration: 30 });
 const speedForm = ref({
   speed: 1.0,
@@ -242,30 +309,83 @@ const speedForm = ref({
   keep_pitch: true,
 });
 
-const trimEndTotal = computed(() => {
-  return Math.max(0, trimForm.value.end - trimForm.value.start);
+const maxTrimDuration = computed(() => {
+  const dur = queueStore.selectedMediaInfo?.duration;
+  return dur && dur > 0 ? roundMs(dur) : 120;
 });
 
-const formatSec = (s: number) => {
-  if (isNaN(s) || s < 0) return "00:00.0";
-  const m = Math.floor(s / 60);
-  const sec = Math.floor(s % 60);
-  const ms = Math.floor((s % 1) * 10);
-  return `${m.toString().padStart(2, "0")}:${sec.toString().padStart(2, "0")}.${ms}`;
+watch(
+  () => trimForm.value.start,
+  (val) => {
+    const clean = roundMs(val);
+    if (clean !== val) trimForm.value.start = clean;
+    startTimecodeText.value = formatTimecode(clean);
+  },
+  { immediate: true }
+);
+
+watch(
+  () => trimForm.value.end,
+  (val) => {
+    const clean = roundMs(val);
+    if (clean !== val) trimForm.value.end = clean;
+    endTimecodeText.value = formatTimecode(clean);
+  },
+  { immediate: true }
+);
+
+watch(
+  () => [queueStore.activeFilePath, queueStore.selectedMediaInfo?.duration] as const,
+  ([path, dur], [prevPath]) => {
+    if (path !== prevPath) {
+      trimForm.value.start = 0;
+    }
+    if (dur && dur > 0) {
+      trimForm.value.end = roundMs(dur);
+    }
+  }
+);
+
+const applyStartTimecode = () => {
+  const parsed = parseTimecode(startTimecodeText.value);
+  if (parsed !== null) {
+    trimForm.value.start = Math.min(parsed, maxTrimDuration.value);
+  }
+  startTimecodeText.value = formatTimecode(trimForm.value.start);
 };
 
-const currentTrimTimeFormatted = computed(() => formatSec(currentTrimTime.value));
+const applyEndTimecode = () => {
+  const parsed = parseTimecode(endTimecodeText.value);
+  if (parsed !== null) {
+    trimForm.value.end = Math.min(parsed, maxTrimDuration.value);
+  }
+  endTimecodeText.value = formatTimecode(trimForm.value.end);
+};
+
+const onStartNumChange = (v: number | null) => {
+  if (v !== null) trimForm.value.start = roundMs(v);
+};
+
+const onEndNumChange = (v: number | null) => {
+  if (v !== null) trimForm.value.end = roundMs(v);
+};
+
+const trimEndTotal = computed(() => {
+  return roundMs(Math.max(0, trimForm.value.end - trimForm.value.start));
+});
+
+const currentTrimTimeFormatted = computed(() => formatTimecode(currentTrimTime.value));
 
 const onTrimVideoTimeUpdate = (e: any) => {
   currentTrimTime.value = e.target.currentTime;
 };
 
 const setTrimStartFromCurrent = () => {
-  trimForm.value.start = Math.round(currentTrimTime.value * 10) / 10;
+  trimForm.value.start = roundMs(currentTrimTime.value);
 };
 
 const setTrimEndFromCurrent = () => {
-  trimForm.value.end = Math.round(currentTrimTime.value * 10) / 10;
+  trimForm.value.end = roundMs(currentTrimTime.value);
 };
 
 const onVideoError = () => {
@@ -287,8 +407,9 @@ const runOp = async (op: string) => {
   if (configStore.config.output_dir) params.output_dir = configStore.config.output_dir;
 
   if (op === "trim") {
-    params.start = trimForm.value.start;
-    params.end = trimForm.value.end;
+    params.start = roundMs(trimForm.value.start);
+    params.end = roundMs(trimForm.value.end);
+    params.accurate = !!trimForm.value.accurate;
   } else if (op === "split") {
     params.chunk_duration = splitForm.value.chunk_duration;
   } else if (op === "change_speed") {
@@ -310,8 +431,9 @@ const runBatch = async (op: string) => {
   if (configStore.config.output_dir) params.output_dir = configStore.config.output_dir;
 
   if (op === "trim") {
-    params.start = trimForm.value.start;
-    params.end = trimForm.value.end;
+    params.start = roundMs(trimForm.value.start);
+    params.end = roundMs(trimForm.value.end);
+    params.accurate = !!trimForm.value.accurate;
   } else if (op === "split") {
     params.chunk_duration = splitForm.value.chunk_duration;
   } else if (op === "change_speed") {

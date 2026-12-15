@@ -31,24 +31,41 @@ impl FFmpegBuilder {
 
         match operation {
             "trim" => {
-                let start = params["start"].as_f64().unwrap_or(0.0);
-                let end = params["end"].as_f64().unwrap_or(10.0);
-                let duration = (end - start).max(0.1);
+                let start = round_ms(params["start"].as_f64().unwrap_or(0.0).max(0.0));
+                let end = round_ms(params["end"].as_f64().unwrap_or(10.0).max(0.0));
+                let duration = round_ms((end - start).max(0.1));
+                let accurate = params["accurate"].as_bool().unwrap_or(false);
                 let target_out = output_path
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| get_output_path(input_path, &format!("trim_{}_{}", start as i64, end as i64), &out_dir, None));
 
                 cmd.extend(vec![
                     "-ss".to_string(),
-                    start.to_string(),
+                    format_ffmpeg_time(start),
                     "-i".to_string(),
                     input_path.to_string(),
                     "-t".to_string(),
-                    duration.to_string(),
-                    "-c".to_string(),
-                    "copy".to_string(),
-                    target_out.clone(),
+                    format_ffmpeg_time(duration),
                 ]);
+
+                if accurate {
+                    cmd.extend(vec![
+                        "-c:v".to_string(),
+                        "libx264".to_string(),
+                        "-preset".to_string(),
+                        "fast".to_string(),
+                        "-crf".to_string(),
+                        "18".to_string(),
+                        "-c:a".to_string(),
+                        "aac".to_string(),
+                        "-movflags".to_string(),
+                        "+faststart".to_string(),
+                    ]);
+                } else {
+                    cmd.extend(vec!["-c".to_string(), "copy".to_string()]);
+                }
+
+                cmd.push(target_out.clone());
                 Ok((cmd, target_out))
             }
 
@@ -307,11 +324,25 @@ impl FFmpegBuilder {
                     ":borderw=2:bordercolor=black@0.8"
                 };
 
+                let time_mode = params["time_mode"].as_str().unwrap_or("auto");
+                let start_ts = params["start_timestamp"].as_i64();
+
                 let time_expr = if fmt.contains("pts") || fmt.contains("hms") {
                     "%{pts\\:hms}".to_string()
                 } else {
-                    let safe_fmt = fmt.replace("%H:%M:%S", "%X").replace("%T", "%X");
-                    if safe_fmt.trim().is_empty() {
+                    let safe_fmt = fmt
+                        .replace("%H:%M:%S", "%X")
+                        .replace("%T", "%X")
+                        .replace(':', "\\\\\\:");
+
+                    if time_mode == "manual" {
+                        let ts = start_ts.unwrap_or(0);
+                        if safe_fmt.trim().is_empty() {
+                            format!("%{{pts\\:localtime\\:{}}}", ts)
+                        } else {
+                            format!("%{{pts\\:localtime\\:{}\\:{}}}", ts, safe_fmt)
+                        }
+                    } else if safe_fmt.trim().is_empty() {
                         "%{localtime}".to_string()
                     } else {
                         format!("%{{localtime\\:{}}}", safe_fmt)
@@ -843,8 +874,8 @@ impl FFmpegBuilder {
             }
 
             "create_gif" => {
-                let start = params["start"].as_f64().unwrap_or(0.0);
-                let duration = params["duration"].as_f64().unwrap_or(5.0);
+                let start = round_ms(params["start"].as_f64().unwrap_or(0.0).max(0.0));
+                let duration = round_ms(params["duration"].as_f64().unwrap_or(5.0).max(0.1));
                 let quality = params["quality"].as_str().unwrap_or("480p");
                 let fps = params["fps"]
                     .as_i64()
@@ -1050,6 +1081,14 @@ fn position_text_coords(pos: &str, margin: i64) -> (String, String) {
     }
 }
 
+fn round_ms(val: f64) -> f64 {
+    (val * 1000.0).round() / 1000.0
+}
+
+fn format_ffmpeg_time(secs: f64) -> String {
+    round_ms(secs.max(0.0)).to_string()
+}
+
 fn get_font_option() -> &'static str {
     #[cfg(windows)]
     {
@@ -1074,7 +1113,38 @@ mod tests {
         let (cmd, out) = builder.build_command("trim", "video.mp4", &json!({ "start": 2.5, "end": 10.0 }), None).unwrap();
         assert!(cmd.contains(&"-ss".to_string()));
         assert!(cmd.contains(&"2.5".to_string()));
+        assert!(cmd.contains(&"copy".to_string()));
         assert!(out.contains("trim_2_10"));
+
+        // Float precision & frame-accurate trim test
+        let (cmd_acc, _) = builder.build_command("trim", "video.mp4", &json!({
+            "start": 10.1,
+            "end": 15.3,
+            "accurate": true
+        }), None).unwrap();
+        let t_idx = cmd_acc.iter().position(|s| s == "-t").unwrap();
+        assert_eq!(cmd_acc[t_idx + 1], "5.2");
+        assert!(cmd_acc.contains(&"libx264".to_string()));
+        assert!(!cmd_acc.contains(&"copy".to_string()));
+    }
+
+    #[test]
+    fn test_add_timestamp_manual_and_auto() {
+        let builder = FFmpegBuilder::new();
+        let (cmd_manual, _) = builder.build_command("add_timestamp", "video.mp4", &json!({
+            "format": "%Y-%m-%d %H:%M:%S",
+            "time_mode": "manual",
+            "start_timestamp": 1700000000
+        }), None).unwrap();
+        let vf_manual = cmd_manual.iter().find(|s| s.contains("drawtext=")).unwrap();
+        assert!(vf_manual.contains("%{pts\\:localtime\\:1700000000\\:%Y-%m-%d %X}"));
+
+        let (cmd_auto, _) = builder.build_command("add_timestamp", "video.mp4", &json!({
+            "format": "%Y-%m-%d %H:%M:%S",
+            "time_mode": "auto"
+        }), None).unwrap();
+        let vf_auto = cmd_auto.iter().find(|s| s.contains("drawtext=")).unwrap();
+        assert!(vf_auto.contains("%{localtime\\:%Y-%m-%d %X}"));
     }
 
     #[test]

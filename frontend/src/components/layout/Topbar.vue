@@ -12,7 +12,7 @@
     </div>
 
     <!-- Topbar Right Controls (Theme, Language, Files) -->
-    <div style="display:flex; align-items:center; gap:8px;">
+    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
       <!-- Theme Mode Selector Dropdown -->
       <n-dropdown trigger="click" :options="themeOptions" @select="handleThemeSelect">
         <n-button size="small" secondary :title="t('tooltip_theme')">
