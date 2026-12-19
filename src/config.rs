@@ -1,13 +1,9 @@
+use crate::win::silent_cmd;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 const CONFIG_FILE: &str = "video_processor_config.json";
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AppConfig {
@@ -73,12 +69,7 @@ impl AppConfig {
             if clipforge_config.exists() {
                 return clipforge_config;
             }
-            // Seamless migration from legacy VideoStudioPro config if it exists
-            let old_config = PathBuf::from(&appdata).join("VideoStudioPro").join(CONFIG_FILE);
             let _ = fs::create_dir_all(&clipforge_dir);
-            if old_config.exists() {
-                let _ = fs::copy(&old_config, &clipforge_config);
-            }
             return clipforge_config;
         }
         PathBuf::from(CONFIG_FILE)
@@ -89,7 +80,10 @@ impl AppConfig {
         if path.exists() {
             if let Ok(content) = fs::read_to_string(&path) {
                 if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
-                    if cfg.ffmpeg_dir.is_empty() || cfg.ytdlp_path.is_empty() || cfg.deno_path.is_empty() {
+                    if cfg.ffmpeg_dir.is_empty()
+                        || cfg.ytdlp_path.is_empty()
+                        || cfg.deno_path.is_empty()
+                    {
                         cfg.autodetect_tools();
                     }
                     return cfg;
@@ -123,10 +117,12 @@ impl AppConfig {
         // 1. Check ClipForge native bin directory (%APPDATA%\ClipForge\bin)
         let tools_dir = Self::get_tools_dir();
         let appdata_ffmpeg = tools_dir.join("ffmpeg");
-        if appdata_ffmpeg.join("ffmpeg.exe").exists() && self.ffmpeg_dir.is_empty() {
-            self.ffmpeg_dir = appdata_ffmpeg.to_string_lossy().to_string();
-        } else if tools_dir.join("ffmpeg.exe").exists() && self.ffmpeg_dir.is_empty() {
-            self.ffmpeg_dir = tools_dir.to_string_lossy().to_string();
+        if self.ffmpeg_dir.is_empty() {
+            if appdata_ffmpeg.join("ffmpeg.exe").exists() {
+                self.ffmpeg_dir = appdata_ffmpeg.to_string_lossy().to_string();
+            } else if tools_dir.join("ffmpeg.exe").exists() {
+                self.ffmpeg_dir = tools_dir.to_string_lossy().to_string();
+            }
         }
 
         let appdata_ytdlp = tools_dir.join("yt-dlp.exe");
@@ -139,48 +135,7 @@ impl AppConfig {
             self.deno_path = appdata_deno.to_string_lossy().to_string();
         }
 
-        // 2. Check Roaming directory from yt-dlp-gui
-        if let Ok(user_profile) = std::env::var("USERPROFILE") {
-            let roaming_ffmpeg = PathBuf::from(&user_profile)
-                .join("AppData")
-                .join("Roaming")
-                .join("com.imsyy.yt-dlp-gui")
-                .join("ffmpeg");
-            if roaming_ffmpeg.join("ffmpeg.exe").exists() && self.ffmpeg_dir.is_empty() {
-                self.ffmpeg_dir = roaming_ffmpeg.to_string_lossy().to_string();
-            }
-
-            let roaming_deno = PathBuf::from(&user_profile)
-                .join("AppData")
-                .join("Roaming")
-                .join("com.imsyy.yt-dlp-gui")
-                .join("deno.exe");
-            if roaming_deno.exists() && self.deno_path.is_empty() {
-                self.deno_path = roaming_deno.to_string_lossy().to_string();
-            }
-
-            let dl_cookie = PathBuf::from(&user_profile)
-                .join("Downloads")
-                .join("www.youtube.com_cookies.txt");
-            if dl_cookie.exists() && self.cookie_file.is_empty() {
-                self.cookie_file = dl_cookie.to_string_lossy().to_string();
-            } else {
-                let dl_cookie_generic = PathBuf::from(&user_profile)
-                    .join("Downloads")
-                    .join("cookies.txt");
-                if dl_cookie_generic.exists() && self.cookie_file.is_empty() {
-                    self.cookie_file = dl_cookie_generic.to_string_lossy().to_string();
-                }
-            }
-        }
-
-        // 3. Check C:\yt-dlp\yt-dlp.exe
-        let c_ytdlp = Path::new(r"C:\yt-dlp\yt-dlp.exe");
-        if c_ytdlp.exists() && self.ytdlp_path.is_empty() {
-            self.ytdlp_path = c_ytdlp.to_string_lossy().to_string();
-        }
-
-        // 4. Fallback to system PATH
+        // 2. Fallback to system PATH
         if self.ffmpeg_dir.is_empty() && is_command_available("ffmpeg") {
             self.ffmpeg_dir = "PATH".to_string();
         }
@@ -247,41 +202,41 @@ impl AppConfig {
         if native.exists() {
             return native.to_string_lossy().to_string();
         }
-        if is_command_available("deno") {
-            return "deno".to_string();
-        }
-        if let Ok(user_profile) = std::env::var("USERPROFILE") {
-            let p = PathBuf::from(&user_profile)
-                .join("AppData")
-                .join("Roaming")
-                .join("com.imsyy.yt-dlp-gui")
-                .join("deno.exe");
-            if p.exists() {
-                return p.to_string_lossy().to_string();
-            }
-        }
         "deno".to_string()
     }
 
     pub fn validate_tools(&self) -> serde_json::Value {
-        let (ff_ok, ff_msg) = test_tool(&self.ffmpeg_exe(), &["-version"]);
-        let (probe_ok, probe_msg) = test_tool(&self.ffprobe_exe(), &["-version"]);
-        let (yt_ok, yt_msg) = test_tool(&self.ytdlp_exe(), &["--version"]);
-        let (deno_ok, deno_msg) = test_tool(&self.deno_exe(), &["--version"]);
-
         let ffmpeg_full_path = self.ffmpeg_exe();
+        let ffprobe_full_path = self.ffprobe_exe();
         let ytdlp_full_path = self.ytdlp_exe();
         let deno_full_path = self.deno_exe();
+
+        let (ff_ok, ff_msg) = test_tool(&ffmpeg_full_path, &["-version"]);
+        let (probe_ok, probe_msg) = test_tool(&ffprobe_full_path, &["-version"]);
+        let (yt_ok, yt_msg) = test_tool(&ytdlp_full_path, &["--version"]);
+        let (deno_ok, deno_msg) = test_tool(&deno_full_path, &["--version"]);
+
         let cookie_ok = !self.cookie_file.is_empty() && Path::new(&self.cookie_file).exists();
 
         let ff_ver = if ff_ok {
-            ff_msg.replace("ffmpeg version ", "").split_whitespace().next().unwrap_or(&ff_msg).to_string()
+            ff_msg
+                .replace("ffmpeg version ", "")
+                .split_whitespace()
+                .next()
+                .unwrap_or(&ff_msg)
+                .to_string()
         } else {
             ff_msg.clone()
         };
 
         let deno_ver = if deno_ok {
-            deno_msg.lines().next().unwrap_or(&deno_msg).replace("deno ", "").trim().to_string()
+            deno_msg
+                .lines()
+                .next()
+                .unwrap_or(&deno_msg)
+                .replace("deno ", "")
+                .trim()
+                .to_string()
         } else {
             deno_msg.clone()
         };
@@ -330,19 +285,11 @@ impl AppConfig {
 }
 
 fn is_command_available(cmd: &str) -> bool {
-    let mut command = Command::new(cmd);
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
-    command.arg("-version").output().is_ok()
+    silent_cmd(cmd).arg("-version").output().is_ok()
 }
 
 fn test_tool(exe: &str, args: &[&str]) -> (bool, String) {
-    let mut cmd = Command::new(exe);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.args(args);
-
-    match cmd.output() {
+    match silent_cmd(exe).args(args).output() {
         Ok(out) if out.status.success() => {
             let s = String::from_utf8_lossy(&out.stdout);
             let first_line = s.lines().next().unwrap_or("Ready").trim().to_string();
@@ -350,7 +297,10 @@ fn test_tool(exe: &str, args: &[&str]) -> (bool, String) {
         }
         Ok(out) => {
             let s = String::from_utf8_lossy(&out.stderr);
-            (false, s.lines().next().unwrap_or("Failed").trim().to_string())
+            (
+                false,
+                s.lines().next().unwrap_or("Failed").trim().to_string(),
+            )
         }
         Err(e) => (false, e.to_string()),
     }

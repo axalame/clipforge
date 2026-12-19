@@ -84,7 +84,7 @@
             <div v-else class="stage-wm-dummy">
               <span>{{ t('logo_watermark_text') }}</span>
             </div>
-            <div class="stage-item-badge">X: {{ wmForm.x_pct }}% | Y: {{ wmForm.y_pct }}%</div>
+            <div class="stage-item-badge" :class="{ 'is-badge-above': wmForm.y_pct > 75 }">X: {{ wmForm.x_pct }}% | Y: {{ wmForm.y_pct }}%</div>
           </div>
 
           <!-- 2. Text Overlay Draggable Box -->
@@ -94,7 +94,7 @@
             :style="{
               left: textForm.x_pct + '%',
               top: textForm.y_pct + '%',
-              transform: 'translate(-50%, -50%)',
+              transform: `translate(-${textForm.x_pct}%, -${textForm.y_pct}%)`,
               color: textForm.color,
               fontSize: Math.max(12, Math.round(textForm.fontsize / 2.2)) + 'px',
               background: textForm.use_box ? 'rgba(0, 0, 0, 0.65)' : 'transparent',
@@ -111,7 +111,7 @@
             :title="t('drag_text_tip')"
           >
             <span style="white-space:nowrap; font-weight:600;">{{ textForm.text || t('default_text_content') }}</span>
-            <div class="stage-item-badge">X: {{ textForm.x_pct }}% | Y: {{ textForm.y_pct }}%</div>
+            <div class="stage-item-badge" :class="{ 'is-badge-above': textForm.y_pct > 75 }">X: {{ textForm.x_pct }}% | Y: {{ textForm.y_pct }}%</div>
           </div>
 
           <!-- 3. Timestamp Draggable Box -->
@@ -121,7 +121,7 @@
             :style="{
               left: tsForm.x_pct + '%',
               top: tsForm.y_pct + '%',
-              transform: 'translate(-50%, -50%)',
+              transform: `translate(-${tsForm.x_pct}%, -${tsForm.y_pct}%)`,
               color: tsForm.color,
               fontSize: Math.max(11, Math.round(tsForm.fontsize / 2.2)) + 'px',
               background: tsForm.use_box ? 'rgba(0, 0, 0, 0.65)' : 'transparent',
@@ -138,7 +138,7 @@
             :title="t('drag_timecode_tip')"
           >
             <span style="white-space:nowrap; font-family:Consolas, monospace; font-weight:600;">{{ liveFormattedTimestamp || '2026-10-17 00:00:00' }}</span>
-            <div class="stage-item-badge">X: {{ tsForm.x_pct }}% | Y: {{ tsForm.y_pct }}%</div>
+            <div class="stage-item-badge" :class="{ 'is-badge-above': tsForm.y_pct > 75 }">X: {{ tsForm.x_pct }}% | Y: {{ tsForm.y_pct }}%</div>
           </div>
 
           <!-- 4. Blur / Censorship Selection Box -->
@@ -527,7 +527,7 @@ const colorPresets = ["#ffffff", "#facc15", "#ef4444", "#10b981", "#38bdf8", "#a
 
 const currentClock = ref(new Date());
 const stageVideoTime = ref(0);
-let clockTimer: any = null;
+let clockTimer: ReturnType<typeof setInterval> | null = null;
 
 const onStageVideoTimeUpdate = (e: Event) => {
   const v = e.target as HTMLVideoElement | null;
@@ -626,7 +626,18 @@ const pipForm = ref({
 
 const stageRef = ref<HTMLElement | null>(null);
 const stageMode = ref<string | null>(null);
-const dragStart = ref<any>({});
+interface DragStartState {
+  x?: number;
+  y?: number;
+  mouseX?: number;
+  mouseY?: number;
+  initX?: number;
+  initY?: number;
+  initW?: number;
+  initH?: number;
+}
+
+const dragStart = ref<DragStartState>({});
 const wmNaturalAspect = ref(1.0);
 const isStagePlaying = ref(false);
 
@@ -975,7 +986,7 @@ onUnmounted(() => {
 });
 
 const buildParams = (op: string) => {
-  const p: any = {};
+  const p: Record<string, unknown> = {};
   if (configStore.config.output_dir) p.output_dir = configStore.config.output_dir;
 
   if (op === "add_watermark") {

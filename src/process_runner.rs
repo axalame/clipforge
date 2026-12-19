@@ -1,32 +1,88 @@
+use crate::win::silent_cmd;
 use regex::Regex;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
-static RE_FFMPEG_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"time=(\d+):(\d+):(\d+\.\d+)").unwrap());
-static RE_FFMPEG_SPEED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"speed=\s*([\d\.]+)x").unwrap());
+static RE_FFMPEG_TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"time=(\d+):(\d+):(\d+\.\d+)").unwrap());
+static RE_FFMPEG_SPEED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"speed=\s*([\d\.]+)x").unwrap());
 static RE_FFMPEG_FPS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"fps=\s*([\d\.]+)").unwrap());
 static RE_FFMPEG_FRAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"frame=\s*(\d+)").unwrap());
 static RE_YTDLP: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[download\]\s+([\d\.]+)%\s+of\s+~?([\d\.]+\w+)\s+at\s+([\d\.]+\w+/s)\s+ETA\s+(\S+)").unwrap()
+    Regex::new(
+        r"\[download\]\s+([\d\.]+)%\s+of\s+~?([\d\.]+\w+)\s+at\s+([\d\.]+\w+/s)\s+ETA\s+(\S+)",
+    )
+    .unwrap()
 });
 static RE_ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1B\[[0-?]*[ -/]*[@-~]").unwrap());
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-
 pub trait ProcessCallbacks: Send + Sync + 'static {
-    fn on_progress(&self, data: serde_json::Value);
+    fn on_progress(&self, data: Value);
     fn on_log(&self, line: &str);
     fn on_success(&self, output_file: &str, message: &str);
     fn on_error(&self, error: &str);
     fn on_cancel(&self);
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FfmpegProgress {
+    pub percent: f64,
+    pub speed: String,
+    pub time: String,
+    pub fps: f64,
+    pub frame: i64,
+}
+
+pub fn parse_ffmpeg_progress_line(
+    line: &str,
+    total_dur: f64,
+    fallback_pct: f64,
+) -> Option<FfmpegProgress> {
+    let mut pct = fallback_pct;
+    let mut speed = String::new();
+    let mut time = String::new();
+    let mut fps = 0.0;
+    let mut frame = 0;
+
+    if let Some(caps) = RE_FFMPEG_TIME.captures(line) {
+        let h: f64 = caps[1].parse().unwrap_or(0.0);
+        let m: f64 = caps[2].parse().unwrap_or(0.0);
+        let s: f64 = caps[3].parse().unwrap_or(0.0);
+        let current_sec = h * 3600.0 + m * 60.0 + s;
+        time = format!("{:02}:{:02}:{:02}", h as i64, m as i64, s as i64);
+
+        if total_dur > 0.0 {
+            pct = ((current_sec / total_dur) * 100.0).clamp(0.0, 99.0);
+        }
+    }
+
+    if let Some(caps) = RE_FFMPEG_SPEED.captures(line) {
+        speed = format!("{}x", &caps[1]);
+    }
+    if let Some(caps) = RE_FFMPEG_FPS.captures(line) {
+        fps = caps[1].parse().unwrap_or(0.0);
+    }
+    if let Some(caps) = RE_FFMPEG_FRAME.captures(line) {
+        frame = caps[1].parse().unwrap_or(0);
+    }
+
+    if time.is_empty() && speed.is_empty() {
+        return None;
+    }
+
+    Some(FfmpegProgress {
+        percent: (pct * 10.0).round() / 10.0,
+        speed,
+        time,
+        fps,
+        frame,
+    })
 }
 
 #[derive(Clone)]
@@ -65,9 +121,8 @@ impl ProcessRunner {
                     let pid = child.id();
                     #[cfg(windows)]
                     {
-                        let _ = Command::new("taskkill")
+                        let _ = silent_cmd("taskkill")
                             .args(["/F", "/T", "/PID", &pid.to_string()])
-                            .creation_flags(CREATE_NO_WINDOW)
                             .output();
                     }
                     #[cfg(not(windows))]
@@ -80,33 +135,38 @@ impl ProcessRunner {
         }
     }
 
+    /// Spawns a subprocess on a background thread and returns its JoinHandle
+    /// so batch callers can wait without busy-polling.
     pub fn run_command<C: ProcessCallbacks>(
         &self,
         cmd_args: &[String],
         target_output: &str,
         total_duration: Option<f64>,
+        temp_files: Vec<PathBuf>,
         callbacks: Arc<C>,
-    ) {
+    ) -> Option<thread::JoinHandle<bool>> {
         if cmd_args.is_empty() {
+            cleanup_temp_files(&temp_files);
             callbacks.on_error("Команда запуска пуста");
-            return;
+            return None;
         }
 
-        if self.is_running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        if self
+            .is_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            cleanup_temp_files(&temp_files);
             callbacks.on_error("Другая операция уже выполняется");
-            return;
+            return None;
         }
 
         self.cancelled.store(false, Ordering::SeqCst);
 
-        let mut cmd = Command::new(&cmd_args[0]);
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
+        let mut cmd = silent_cmd(&cmd_args[0]);
         if cmd_args.len() > 1 {
             cmd.args(&cmd_args[1..]);
         }
-
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
 
@@ -114,8 +174,9 @@ impl ProcessRunner {
             Ok(c) => c,
             Err(e) => {
                 self.is_running.store(false, Ordering::SeqCst);
+                cleanup_temp_files(&temp_files);
                 callbacks.on_error(&format!("Не удалось запустить процесс: {}", e));
-                return;
+                return None;
             }
         };
 
@@ -134,9 +195,7 @@ impl ProcessRunner {
         let current_child = self.current_child.clone();
         let target_out = target_output.to_string();
 
-        thread::spawn(move || {
-            let mut last_progress_pct = 0.0;
-
+        let handle = thread::spawn(move || {
             let cb_log = callbacks.clone();
             let cb_prog = callbacks.clone();
 
@@ -147,6 +206,7 @@ impl ProcessRunner {
                     let mut log_batch: Vec<String> = Vec::new();
                     let mut last_log_time = std::time::Instant::now();
                     let mut last_prog_time = std::time::Instant::now();
+                    let mut last_emitted_pct = 0.0_f64;
 
                     for line in reader.lines().map_while(Result::ok) {
                         log_batch.push(line.clone());
@@ -157,46 +217,21 @@ impl ProcessRunner {
                         }
 
                         if !is_ytdlp {
-                            let mut pct = last_progress_pct;
-                            let mut speed_val = String::new();
-                            let mut time_val = String::new();
-                            let mut fps_val = 0.0;
-                            let mut frame_val = 0;
-
-                            if let Some(caps) = RE_FFMPEG_TIME.captures(&line) {
-                                let h: f64 = caps[1].parse().unwrap_or(0.0);
-                                let m: f64 = caps[2].parse().unwrap_or(0.0);
-                                let s: f64 = caps[3].parse().unwrap_or(0.0);
-                                let current_sec = h * 3600.0 + m * 60.0 + s;
-                                time_val = format!("{:02}:{:02}:{:02}", h as i64, m as i64, s as i64);
-
-                                if total_dur > 0.0 {
-                                    pct = ((current_sec / total_dur) * 100.0).clamp(0.0, 99.0);
-                                    last_progress_pct = pct;
-                                }
-                            }
-
-                            if let Some(caps) = RE_FFMPEG_SPEED.captures(&line) {
-                                speed_val = format!("{}x", &caps[1]);
-                            }
-                            if let Some(caps) = RE_FFMPEG_FPS.captures(&line) {
-                                fps_val = caps[1].parse().unwrap_or(0.0);
-                            }
-                            if let Some(caps) = RE_FFMPEG_FRAME.captures(&line) {
-                                frame_val = caps[1].parse().unwrap_or(0);
-                            }
-
-                            if (!time_val.is_empty() || !speed_val.is_empty())
-                                && (last_prog_time.elapsed().as_millis() >= 70 || (pct - last_progress_pct).abs() >= 1.0)
+                            if let Some(prog) =
+                                parse_ffmpeg_progress_line(&line, total_dur, last_emitted_pct)
                             {
-                                cb_prog.on_progress(json!({
-                                    "percent": (pct * 10.0).round() / 10.0,
-                                    "speed": speed_val,
-                                    "time": time_val,
-                                    "fps": fps_val,
-                                    "frame": frame_val
-                                }));
-                                last_prog_time = std::time::Instant::now();
+                                let pct_delta = (prog.percent - last_emitted_pct).abs();
+                                if last_prog_time.elapsed().as_millis() >= 70 || pct_delta >= 1.0 {
+                                    last_emitted_pct = prog.percent;
+                                    cb_prog.on_progress(json!({
+                                        "percent": prog.percent,
+                                        "speed": prog.speed,
+                                        "time": prog.time,
+                                        "fps": prog.fps,
+                                        "frame": prog.frame
+                                    }));
+                                    last_prog_time = std::time::Instant::now();
+                                }
                             }
                         }
                     }
@@ -226,35 +261,8 @@ impl ProcessRunner {
                     if is_ytdlp {
                         let clean = RE_ANSI.replace_all(&line, "");
                         let trimmed = clean.trim();
-                        if trimmed.contains("__FINAL_OUT__:") {
-                            if let Some(dest) = trimmed.split("__FINAL_OUT__:").nth(1) {
-                                let clean_dest = dest.trim().trim_matches('"').trim_matches('\'');
-                                if !clean_dest.is_empty() {
-                                    detected_out_file = clean_dest.to_string();
-                                }
-                            }
-                        } else if trimmed.starts_with("[download] Destination:") {
-                            let dest = trimmed.trim_start_matches("[download] Destination:").trim().trim_matches('"').trim_matches('\'');
-                            detected_out_file = dest.to_string();
-                        } else if trimmed.starts_with("[Merger] Merging formats into") {
-                            let dest = trimmed.trim_start_matches("[Merger] Merging formats into").trim().trim_matches('"').trim_matches('\'');
-                            detected_out_file = dest.to_string();
-                        } else if trimmed.starts_with("[ffmpeg] Merging formats into") {
-                            let dest = trimmed.trim_start_matches("[ffmpeg] Merging formats into").trim().trim_matches('"').trim_matches('\'');
-                            detected_out_file = dest.to_string();
-                        } else if trimmed.starts_with("[VideoRemuxer] Remuxing video from") {
-                            if let Some(dest) = trimmed.split("to ").nth(1) {
-                                let clean_dest = dest.trim().trim_matches('"').trim_matches('\'');
-                                if !clean_dest.is_empty() {
-                                    detected_out_file = clean_dest.to_string();
-                                }
-                            }
-                        } else if trimmed.starts_with("[ExtractAudio] Destination:") {
-                            let dest = trimmed.trim_start_matches("[ExtractAudio] Destination:").trim().trim_matches('"').trim_matches('\'');
-                            detected_out_file = dest.to_string();
-                        } else if trimmed.starts_with("[download]") && trimmed.ends_with("has already been downloaded") {
-                            let dest = trimmed.trim_start_matches("[download]").trim_end_matches("has already been downloaded").trim().trim_matches('"').trim_matches('\'');
-                            detected_out_file = dest.to_string();
+                        if let Some(dest) = extract_ytdlp_destination(trimmed) {
+                            detected_out_file = dest;
                         }
 
                         if let Some(caps) = RE_YTDLP.captures(&clean) {
@@ -268,6 +276,7 @@ impl ProcessRunner {
                                     "percent": pct,
                                     "speed": speed,
                                     "eta": eta,
+                                    "size": size,
                                     "total_size": size
                                 }));
                                 last_prog_time = std::time::Instant::now();
@@ -283,47 +292,29 @@ impl ProcessRunner {
             let _ = err_handle.join();
 
             let status = if let Ok(mut lock) = current_child.lock() {
-                if let Some(mut child) = lock.take() {
-                    child.wait().ok()
-                } else {
-                    None
-                }
+                lock.take().and_then(|mut child| child.wait().ok())
             } else {
                 None
             };
 
+            cleanup_temp_files(&temp_files);
             is_running.store(false, Ordering::SeqCst);
 
             if cancelled.load(Ordering::SeqCst) {
                 callbacks.on_cancel();
-                return;
+                return false;
             }
 
             match status {
                 Some(st) if st.success() => {
                     callbacks.on_progress(json!({ "percent": 100.0 }));
 
-                    if is_ytdlp && (detected_out_file.is_empty() || Path::new(&detected_out_file).is_dir()) && Path::new(&target_out).is_dir() {
-                        if let Ok(entries) = std::fs::read_dir(&target_out) {
-                            let mut newest_file: Option<(std::path::PathBuf, std::time::SystemTime)> = None;
-                            for entry in entries.flatten() {
-                                if let Ok(meta) = entry.metadata() {
-                                    if meta.is_file() {
-                                        let p = entry.path();
-                                        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-                                        if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "mov" | "mp3" | "m4a" | "flac" | "wav" | "aac" | "opus") {
-                                            if let Ok(mtime) = meta.modified() {
-                                                if newest_file.as_ref().map(|(_, t)| mtime > *t).unwrap_or(true) {
-                                                    newest_file = Some((p, mtime));
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some((p, _)) = newest_file {
-                                detected_out_file = p.to_string_lossy().to_string();
-                            }
+                    if is_ytdlp
+                        && (detected_out_file.is_empty() || Path::new(&detected_out_file).is_dir())
+                        && Path::new(&target_out).is_dir()
+                    {
+                        if let Some(newest) = find_newest_media_file(Path::new(&target_out)) {
+                            detected_out_file = newest.to_string_lossy().to_string();
                         }
                     }
 
@@ -333,23 +324,115 @@ impl ProcessRunner {
                             detected_out_file
                         } else {
                             std::env::current_dir()
-                                .map(|cwd| cwd.join(&detected_out_file).to_string_lossy().to_string())
+                                .map(|cwd| {
+                                    cwd.join(&detected_out_file).to_string_lossy().to_string()
+                                })
                                 .unwrap_or(detected_out_file)
                         }
                     } else {
                         target_out
                     };
                     callbacks.on_success(&final_out, "Операция успешно завершена!");
+                    true
                 }
                 Some(st) => {
                     let code = st.code().unwrap_or(-1);
                     callbacks.on_error(&format!("Процесс завершился с кодом ошибки: {}", code));
+                    false
                 }
                 None => {
                     callbacks.on_error("Процесс был прерван");
+                    false
                 }
             }
         });
+
+        Some(handle)
+    }
+}
+
+fn extract_ytdlp_destination(trimmed: &str) -> Option<String> {
+    if let Some(dest) = trimmed.split("__FINAL_OUT__:").nth(1) {
+        let clean = dest.trim().trim_matches('"').trim_matches('\'');
+        if !clean.is_empty() {
+            return Some(clean.to_string());
+        }
+    }
+    for prefix in [
+        "[download] Destination:",
+        "[Merger] Merging formats into",
+        "[ffmpeg] Merging formats into",
+        "[ExtractAudio] Destination:",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let clean = rest.trim().trim_matches('"').trim_matches('\'');
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    if trimmed.starts_with("[VideoRemuxer] Remuxing video from") {
+        if let Some(dest) = trimmed.split("to ").nth(1) {
+            let clean = dest.trim().trim_matches('"').trim_matches('\'');
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    if trimmed.starts_with("[download]") && trimmed.ends_with("has already been downloaded") {
+        let clean = trimmed
+            .trim_start_matches("[download]")
+            .trim_end_matches("has already been downloaded")
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
+        if !clean.is_empty() {
+            return Some(clean.to_string());
+        }
+    }
+    None
+}
+
+fn find_newest_media_file(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut newest: Option<(PathBuf, std::time::SystemTime)> = None;
+    for entry in entries.flatten() {
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                let p = entry.path();
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if matches!(
+                    ext.as_str(),
+                    "mp4"
+                        | "mkv"
+                        | "webm"
+                        | "mov"
+                        | "mp3"
+                        | "m4a"
+                        | "flac"
+                        | "wav"
+                        | "aac"
+                        | "opus"
+                ) {
+                    if let Ok(mtime) = meta.modified() {
+                        if newest.as_ref().map(|(_, t)| mtime > *t).unwrap_or(true) {
+                            newest = Some((p, mtime));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    newest.map(|(p, _)| p)
+}
+
+pub fn cleanup_temp_files(files: &[PathBuf]) {
+    for path in files {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -371,5 +454,31 @@ mod tests {
         assert!(runner.is_cancelled());
         runner.reset_cancelled();
         assert!(!runner.is_cancelled());
+    }
+
+    #[test]
+    fn test_parse_ffmpeg_progress_line_computes_delta() {
+        let line = "frame=  150 fps= 60.5 q=23.0 size=   1024kB time=00:00:05.00 bitrate=1677.7kbits/s speed=2.01x";
+        let prog = parse_ffmpeg_progress_line(line, 20.0, 0.0).unwrap();
+        assert_eq!(prog.percent, 25.0);
+        assert_eq!(prog.speed, "2.01x");
+        assert_eq!(prog.time, "00:00:05");
+        assert_eq!(prog.fps, 60.5);
+        assert_eq!(prog.frame, 150);
+    }
+
+    #[test]
+    fn test_parse_ffmpeg_progress_line_ignores_non_progress() {
+        assert!(parse_ffmpeg_progress_line("Input #0, mov,mp4,m4a", 10.0, 5.0).is_none());
+    }
+
+    #[test]
+    fn test_cleanup_temp_files_removes_existing() {
+        let p =
+            std::env::temp_dir().join(format!("clipforge_tmp_cleanup_{}.txt", std::process::id()));
+        std::fs::write(&p, b"tmp").unwrap();
+        assert!(p.exists());
+        cleanup_temp_files(std::slice::from_ref(&p));
+        assert!(!p.exists());
     }
 }

@@ -180,7 +180,7 @@ const queueStore = useQueueStore();
 const configStore = useConfigStore();
 
 const handlePickFiles = async () => {
-  const files = await apiClient.pickFiles();
+  const files = await apiClient.selectFiles();
   if (files && files.length > 0) {
     await queueStore.addFiles(files);
   }

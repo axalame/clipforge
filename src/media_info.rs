@@ -1,15 +1,10 @@
 use crate::config::AppConfig;
+use crate::win::silent_cmd;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-pub fn get_media_info(filepath: &str) -> Value {
+pub fn get_media_info(filepath: &str, cfg: &AppConfig) -> Value {
     let p = Path::new(filepath);
     if !p.exists() {
         return json!({
@@ -18,21 +13,19 @@ pub fn get_media_info(filepath: &str) -> Value {
         });
     }
 
-    let cfg = AppConfig::load();
     let ffprobe_exe = cfg.ffprobe_exe();
-
-    let mut cmd = Command::new(&ffprobe_exe);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.args([
-        "-v", "quiet",
-        "-print_format", "json",
-        "-show_format",
-        "-show_streams",
-        filepath,
-    ]);
-
-    let output = match cmd.output() {
+    let output = match silent_cmd(&ffprobe_exe)
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            filepath,
+        ])
+        .output()
+    {
         Ok(out) => out,
         Err(e) => {
             return json!({
@@ -76,7 +69,7 @@ pub fn get_media_info(filepath: &str) -> Value {
                 let aspect = if w > 0 && h > 0 {
                     format!("{}:{}", w, h)
                 } else {
-                    "".to_string()
+                    String::new()
                 };
 
                 video_info = json!({
@@ -90,9 +83,16 @@ pub fn get_media_info(filepath: &str) -> Value {
                     "pix_fmt": s["pix_fmt"].as_str().unwrap_or("")
                 });
             } else if codec_type == "audio" && audio_info.is_null() {
-                let sr = s["sample_rate"].as_str().and_then(|r| r.parse::<i64>().ok()).unwrap_or(0);
+                let sr = s["sample_rate"]
+                    .as_str()
+                    .and_then(|r| r.parse::<i64>().ok())
+                    .unwrap_or(0);
                 let ch = s["channels"].as_i64().unwrap_or(0);
-                let br = s["bit_rate"].as_str().and_then(|b| b.parse::<f64>().ok()).unwrap_or(0.0) / 1000.0;
+                let br = s["bit_rate"]
+                    .as_str()
+                    .and_then(|b| b.parse::<f64>().ok())
+                    .unwrap_or(0.0)
+                    / 1000.0;
 
                 audio_info = json!({
                     "codec": s["codec_name"].as_str().unwrap_or(""),
@@ -105,20 +105,39 @@ pub fn get_media_info(filepath: &str) -> Value {
         }
     }
 
-    let duration_sec = format["duration"].as_str().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.0);
+    let duration_sec = format["duration"]
+        .as_str()
+        .and_then(|d| d.parse::<f64>().ok())
+        .unwrap_or(0.0);
     let size_bytes = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let size_mb = (size_bytes as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0;
-    let bitrate = format["bit_rate"].as_str().and_then(|b| b.parse::<f64>().ok()).unwrap_or(0.0) / 1000.0;
+    let bitrate = format["bit_rate"]
+        .as_str()
+        .and_then(|b| b.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        / 1000.0;
 
-    let format_name = format["format_long_name"].as_str().unwrap_or(
-        format["format_name"].as_str().unwrap_or("")
-    );
+    let format_name = format["format_long_name"]
+        .as_str()
+        .unwrap_or(format["format_name"].as_str().unwrap_or(""));
 
     let tags = format["tags"].as_object();
-    let title = tags.and_then(|t| t.get("title")).and_then(|v| v.as_str()).unwrap_or("");
-    let artist = tags.and_then(|t| t.get("artist")).and_then(|v| v.as_str()).unwrap_or("");
-    let comment = tags.and_then(|t| t.get("comment")).and_then(|v| v.as_str()).unwrap_or("");
-    let date = tags.and_then(|t| t.get("date")).and_then(|v| v.as_str()).unwrap_or("");
+    let title = tags
+        .and_then(|t| t.get("title"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let artist = tags
+        .and_then(|t| t.get("artist"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let comment = tags
+        .and_then(|t| t.get("comment"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let date = tags
+        .and_then(|t| t.get("date"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
 
     json!({
         "ok": true,
@@ -149,11 +168,11 @@ fn parse_fps(val: &str) -> f64 {
             }
         }
     }
-    val.parse::<f64>().unwrap_or(30.0)
+    val.parse::<f64>().unwrap_or(0.0)
 }
 
 fn format_duration(sec: f64) -> String {
-    let s = sec as u64;
+    let s = sec.max(0.0) as u64;
     let h = s / 3600;
     let m = (s % 3600) / 60;
     let sec_rem = s % 60;
@@ -161,5 +180,25 @@ fn format_duration(sec: f64) -> String {
         format!("{:02}:{:02}:{:02}", h, m, sec_rem)
     } else {
         format!("{:02}:{:02}", m, sec_rem)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_fps() {
+        assert_eq!(parse_fps("30000/1001"), 29.97);
+        assert_eq!(parse_fps("60/1"), 60.0);
+        assert_eq!(parse_fps("0/0"), 0.0);
+        assert_eq!(parse_fps("invalid"), 0.0);
+    }
+
+    #[test]
+    fn test_format_duration() {
+        assert_eq!(format_duration(65.0), "01:05");
+        assert_eq!(format_duration(3661.0), "01:01:01");
+        assert_eq!(format_duration(-5.0), "00:00");
     }
 }

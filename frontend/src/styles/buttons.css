@@ -1,0 +1,62 @@
+    /* Universal Button Design System (Uniform Pill & Emerald Theme) */
+    .n-button {
+      border-radius: 9999px !important;
+      font-weight: 500 !important;
+      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
+      letter-spacing: 0.1px !important;
+    }
+    body:not(.theme-light) .n-button:not(.n-button--quaternary-type):not(.n-button--primary-type):not(.n-button--error-type) {
+      background: rgba(255, 255, 255, 0.04) !important;
+      border: 1px solid rgba(255, 255, 255, 0.1) !important;
+      color: #cbd5e1 !important;
+    }
+    body:not(.theme-light) .n-button:not(.n-button--quaternary-type):not(.n-button--primary-type):not(.n-button--error-type):hover {
+      background: rgba(255, 255, 255, 0.08) !important;
+      border-color: rgba(255, 255, 255, 0.2) !important;
+      color: #ffffff !important;
+    }
+    body:not(.theme-light) .n-button--primary-type:not(.n-button--secondary-type) {
+      background: #10b981 !important;
+      border: 1px solid #10b981 !important;
+      color: #080b11 !important;
+      font-weight: 600 !important;
+      box-shadow: 0 2px 10px rgba(16, 185, 129, 0.3) !important;
+    }
+    body:not(.theme-light) .n-button--primary-type:not(.n-button--secondary-type):hover {
+      background: #34d399 !important;
+      border-color: #34d399 !important;
+      box-shadow: 0 4px 16px rgba(16, 185, 129, 0.45) !important;
+      transform: translateY(-1px);
+    }
+    body:not(.theme-light) .n-button--primary-type:not(.n-button--secondary-type):active {
+      background: #059669 !important;
+      transform: translateY(0);
+    }
+    body:not(.theme-light) .n-button--secondary-type.n-button--primary-type,
+    body:not(.theme-light) .n-button--primary-type.n-button--secondary {
+      background: rgba(16, 185, 129, 0.14) !important;
+      border: 1px solid rgba(16, 185, 129, 0.35) !important;
+      color: #34d399 !important;
+      font-weight: 600 !important;
+    }
+    body:not(.theme-light) .n-button--secondary-type.n-button--primary-type:hover,
+    body:not(.theme-light) .n-button--primary-type.n-button--secondary:hover {
+      background: rgba(16, 185, 129, 0.22) !important;
+      border-color: #10b981 !important;
+      color: #6ee7b7 !important;
+    }
+    .n-button--error-type {
+      background: rgba(239, 68, 68, 0.15) !important;
+      border: 1px solid rgba(239, 68, 68, 0.4) !important;
+      color: #f87171 !important;
+      font-weight: 600 !important;
+    }
+    .n-button--error-type:hover {
+      background: rgba(239, 68, 68, 0.25) !important;
+      border-color: #ef4444 !important;
+      color: #fca5a5 !important;
+    }
+    .n-button--circle {
+      border-radius: 50% !important;
+    }
+

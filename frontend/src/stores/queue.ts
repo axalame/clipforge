@@ -1,7 +1,9 @@
 import { defineStore } from "pinia";
-import { ref, computed } from "vue";
-import type { QueueFileItem, MediaStreamTechSpecs } from "@/types";
+import { computed, ref } from "vue";
 import { apiClient } from "@/api/client";
+import type { MediaStreamTechSpecs, QueueFileItem } from "@/types";
+
+let nextQueueId = 1;
 
 export const useQueueStore = defineStore("queue", () => {
   const fileQueue = ref<QueueFileItem[]>([]);
@@ -12,17 +14,8 @@ export const useQueueStore = defineStore("queue", () => {
   const hasVideoError = ref<boolean>(false);
   const isLoadingMediaInfo = ref<boolean>(false);
 
-  const activeFilePath = computed(() => {
-    return activeFile.value?.path || "";
-  });
-
-  const activeStreamUrl = computed(() => {
-    return activeVideoSrc.value;
-  });
-
-  const activeTechSpecs = computed(() => {
-    return selectedMediaInfo.value;
-  });
+  const activeFilePath = computed(() => activeFile.value?.path || "");
+  const activeTechSpecs = computed(() => selectedMediaInfo.value);
 
   const selectedIndex = computed(() => {
     if (!activeFile.value) return -1;
@@ -30,7 +23,7 @@ export const useQueueStore = defineStore("queue", () => {
   });
 
   const activeFileName = computed(() => {
-    if (activeFile.value && activeFile.value.name) return activeFile.value.name;
+    if (activeFile.value?.name) return activeFile.value.name;
     if (fileQueue.value.length > 0) return fileQueue.value[0].name;
     return "";
   });
@@ -41,7 +34,7 @@ export const useQueueStore = defineStore("queue", () => {
       if (!fileQueue.value.some((f) => f.path === p)) {
         const name = p.split(/[/\\]/).pop() || p;
         fileQueue.value.push({
-          id: Math.random().toString(36).substring(2, 9),
+          id: `q_${nextQueueId++}`,
           path: p,
           name,
           status: "ready",
@@ -60,7 +53,7 @@ export const useQueueStore = defineStore("queue", () => {
       if (!item) {
         const name = itemOrPath.split(/[/\\]/).pop() || itemOrPath;
         item = {
-          id: Math.random().toString(36).substring(2, 9),
+          id: `q_${nextQueueId++}`,
           path: itemOrPath,
           name,
           status: "ready",
@@ -88,15 +81,13 @@ export const useQueueStore = defineStore("queue", () => {
     }
   };
 
-  const setActiveFile = (itemOrPath: QueueFileItem | string) => {
-    return selectFile(itemOrPath);
-  };
-
   const removeFile = (idOrPath: string) => {
     const idx = fileQueue.value.findIndex((f) => f.id === idOrPath || f.path === idOrPath);
     if (idx !== -1) {
       const target = fileQueue.value[idx];
-      const wasActive = activeFile.value && (activeFile.value.id === target.id || activeFile.value.path === target.path);
+      const wasActive =
+        activeFile.value &&
+        (activeFile.value.id === target.id || activeFile.value.path === target.path);
       fileQueue.value.splice(idx, 1);
       if (wasActive) {
         activeFile.value = fileQueue.value.length > 0 ? fileQueue.value[0] : null;
@@ -123,7 +114,6 @@ export const useQueueStore = defineStore("queue", () => {
     fileQueue,
     activeFile,
     activeFilePath,
-    activeStreamUrl,
     activeTechSpecs,
     selectedMediaInfo,
     activeVideoSrc,
@@ -134,7 +124,6 @@ export const useQueueStore = defineStore("queue", () => {
     isLoadingMediaInfo,
     addFiles,
     selectFile,
-    setActiveFile,
     removeFile,
     clearQueue,
   };

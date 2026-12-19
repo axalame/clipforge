@@ -85,7 +85,7 @@
                   <path d="M12 8v4l3 3"></path>
                 </svg>
               </template>
-              Cookies: {{ configStore.config.cookies_file ? t('cookies_connected') : t('cookies_not_set') }}
+              Cookies: {{ configStore.config.cookie_file ? t('cookies_connected') : t('cookies_not_set') }}
             </n-button>
           </div>
           <div class="yt-quick-right">
@@ -238,8 +238,8 @@
           <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center;">
             <div style="font-size:12px; color:var(--text-muted); display:flex; align-items:center; gap:8px;">
               <span>{{ t('auth_cookies') }}</span>
-              <n-tag size="tiny" :type="configStore.config.cookies_file ? 'success' : 'default'">
-                {{ configStore.config.cookies_file ? t('cookies_file_ok') : t('cookies_not_specified') }}
+              <n-tag size="tiny" :type="configStore.config.cookie_file ? 'success' : 'default'">
+                {{ configStore.config.cookie_file ? t('cookies_file_ok') : t('cookies_not_specified') }}
               </n-tag>
             </div>
             <n-button size="tiny" secondary @click="appStore.activeNav = 'settings'">{{ t('change_in_settings') }}</n-button>
@@ -496,7 +496,7 @@ const containerOptions = [
 
 const videoFormatSelectOptions = computed(() => {
   if (!ytVideoMeta.value?.video_formats) return [];
-  return ytVideoMeta.value.video_formats.map((f: any) => ({
+  return ytVideoMeta.value.video_formats.map((f) => ({
     label: f.label || `${f.resolution || "Unknown"} (${f.ext})`,
     value: f.format_id,
   }));
@@ -504,7 +504,7 @@ const videoFormatSelectOptions = computed(() => {
 
 const audioFormatSelectOptions = computed(() => {
   if (!ytVideoMeta.value?.audio_formats) return [];
-  return ytVideoMeta.value.audio_formats.map((f: any) => ({
+  return ytVideoMeta.value.audio_formats.map((f) => ({
     label: f.label || `${f.format_id} (${f.ext})`,
     value: f.format_id,
   }));
@@ -515,13 +515,13 @@ const calculatedSizeText = computed(() => {
   let total = 0;
   if (downloadMode.value === "default" || downloadMode.value === "video_only") {
     const vf = (ytVideoMeta.value.video_formats || []).find(
-      (f: any) => f.format_id === selectedVideoFormatId.value
+      (f) => f.format_id === selectedVideoFormatId.value
     );
     if (vf && vf.size_mb) total += vf.size_mb;
   }
   if (downloadMode.value === "default" || downloadMode.value === "audio_only") {
     const af = (ytVideoMeta.value.audio_formats || []).find(
-      (f: any) => f.format_id === selectedAudioFormatId.value
+      (f) => f.format_id === selectedAudioFormatId.value
     );
     if (af && af.size_mb) total += af.size_mb;
   }
@@ -561,16 +561,16 @@ const formatViews = (n?: number) => {
 };
 
 const handlePickCookies = async () => {
-  const f = await apiClient.pickFile();
+  const f = await apiClient.selectCookiesFile();
   if (f) {
-    configStore.config.cookies_file = f;
-    await apiClient.saveConfig({ cookies_file: f });
+    configStore.config.cookie_file = f;
+    await apiClient.saveConfig({ cookie_file: f });
     message.success(t("msg_cookies_saved"));
   }
 };
 
 const handlePickOutputDir = async () => {
-  const d = await apiClient.pickFolder();
+  const d = await apiClient.selectFolder();
   if (d) {
     configStore.config.output_dir = d;
   }
@@ -613,7 +613,7 @@ const handleAnalyze = async () => {
   try {
     const res = await apiClient.analyzeUrl({
       url: targetUrl,
-      cookie_file: configStore.config.cookies_file,
+      cookie_file: configStore.config.cookie_file,
     });
     if (res && res.ok) {
       ytVideoMeta.value = res;
@@ -631,7 +631,7 @@ const handleAnalyze = async () => {
       const err = res?.error || t("err_fetch_formats");
       message.error(err);
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     message.error(t("msg_analyze_fail") + err);
   } finally {
     isAnalyzing.value = false;
@@ -660,7 +660,7 @@ const handleDownload = async () => {
 
   let selectedHeight = 0;
   if (selectedVideoFormatId.value && ytVideoMeta.value?.video_formats) {
-    const vf = ytVideoMeta.value.video_formats.find((f: any) => f.format_id === selectedVideoFormatId.value);
+    const vf = ytVideoMeta.value.video_formats.find((f) => f.format_id === selectedVideoFormatId.value);
     if (vf && vf.height) {
       selectedHeight = vf.height;
     }
@@ -674,7 +674,7 @@ const handleDownload = async () => {
     format: ytContainer.value || "mp4",
     start_time: ytEnableTrim.value ? ytTrimStart.value.trim() : "",
     end_time: ytEnableTrim.value ? ytTrimEnd.value.trim() : "",
-    cookie_file: configStore.config.cookies_file,
+    cookie_file: configStore.config.cookie_file,
     output_dir: configStore.config.output_dir || undefined,
     embed_subs: ytEmbedSubs.value,
     write_subs: ytWriteSubs.value,
@@ -704,7 +704,7 @@ const handleDownload = async () => {
 
   taskStore.addHistoryItem(newItem);
   taskStore.terminalLogs = "";
-  await apiClient.downloadUrl(params);
+  await apiClient.startDownload(params);
 };
 
 const cancelTask = async () => {
@@ -733,15 +733,15 @@ const copyToClipboard = async (text?: string) => {
 
 const openHistoryFile = (item: DownloadHistoryItem) => {
   if (item.outputPath) {
-    apiClient.openPath(item.outputPath);
+    apiClient.openInExplorer(item.outputPath);
   }
 };
 
 const openHistoryFolder = (item: DownloadHistoryItem) => {
   if (item.outputPath) {
-    apiClient.openPath(item.outputPath);
+    apiClient.openInExplorer(item.outputPath);
   } else if (configStore.config.output_dir) {
-    apiClient.openPath(configStore.config.output_dir);
+    apiClient.openInExplorer(configStore.config.output_dir);
   }
 };
 

@@ -35,6 +35,7 @@ video_studio.exe
 clipforge.exe
 *.exe
 *.old
+libunwind.dll
 video_studio.exe.WebView2/
 *.WebView2/
 *.pdb

@@ -261,7 +261,7 @@ const activeViewComponent = computed(() => {
 
 onMounted(async () => {
   appStore.initTheme();
-  taskStore.bindWindowCallbacks();
+  taskStore.initBackendEvents();
   await configStore.fetchConfig();
   configStore.checkAppUpdate();
 });

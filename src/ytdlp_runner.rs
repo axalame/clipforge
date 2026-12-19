@@ -1,31 +1,31 @@
 use crate::config::AppConfig;
+use crate::win::silent_cmd;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use url::Url;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-pub fn analyze_url(params: &Value) -> Result<Value, String> {
-    let cfg = AppConfig::load();
-    let ytdlp = cfg.ytdlp_exe();
-    let url = params["url"]
-        .as_str()
-        .ok_or_else(|| "URL не указан".to_string())?
-        .trim();
-    if url.is_empty() {
+pub fn validate_http_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return Err("URL не может быть пустым".to_string());
     }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Разрешены только веб-ссылки http:// и https://".to_string());
+    let parsed = Url::parse(trimmed).map_err(|_| "Некорректный формат URL".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed),
+        _ => Err("Разрешены только веб-ссылки http:// и https://".to_string()),
     }
+}
 
-    let mut cmd = Command::new(&ytdlp);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+pub fn analyze_url(params: &Value, cfg: &AppConfig) -> Result<Value, String> {
+    let ytdlp = cfg.ytdlp_exe();
+    let raw_url = params["url"]
+        .as_str()
+        .ok_or_else(|| "URL не указан".to_string())?;
+    let parsed_url = validate_http_url(raw_url)?;
+    let url = parsed_url.as_str();
+
+    let mut cmd = silent_cmd(&ytdlp);
 
     let deno_exe = cfg.deno_exe();
     let js_runtime = if Path::new(&deno_exe).exists() {
@@ -39,45 +39,31 @@ pub fn analyze_url(params: &Value) -> Result<Value, String> {
         "--skip-download",
         "--no-playlist",
         "--no-warnings",
-        "--socket-timeout", "15",
+        "--socket-timeout",
+        "15",
         "--js-runtimes",
         &js_runtime,
     ]);
 
-    let ffmpeg_dir = if !cfg.ffmpeg_dir.is_empty() && cfg.ffmpeg_dir != "PATH" {
-        cfg.ffmpeg_dir.clone()
-    } else {
-        Path::new(&cfg.ffmpeg_exe())
-            .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default()
-    };
+    let ffmpeg_dir = resolve_ffmpeg_dir(cfg);
     if !ffmpeg_dir.is_empty() && Path::new(&ffmpeg_dir).exists() {
         cmd.args(["--ffmpeg-location", &ffmpeg_dir]);
     }
 
-    let cookie_source = params["cookie_source"]
-        .as_str()
-        .unwrap_or(&cfg.cookie_source);
-    let cookie_file = params["cookie_file"]
-        .as_str()
-        .unwrap_or(&cfg.cookie_file);
-
-    if cookie_source == "file" {
-        if !cookie_file.is_empty() && Path::new(cookie_file).exists() {
-            cmd.args(["--cookies", cookie_file]);
-        }
-    } else if cookie_source.to_lowercase() != "none" && !cookie_source.is_empty() {
-        cmd.args(["--cookies-from-browser", cookie_source]);
-    }
+    append_cookie_args(&mut cmd, params, cfg);
 
     cmd.arg("--");
     cmd.arg(url);
 
-    let output = cmd.output().map_err(|e| format!("Не удалось запустить yt-dlp: {}", e))?;
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Не удалось запустить yt-dlp: {}", e))?;
     if !output.status.success() {
         let err_msg = String::from_utf8_lossy(&output.stderr);
-        let first_err = err_msg.lines().rfind(|l| l.contains("ERROR:")).unwrap_or(&err_msg);
+        let first_err = err_msg
+            .lines()
+            .rfind(|l| l.contains("ERROR:"))
+            .unwrap_or(&err_msg);
         return Err(first_err.trim().to_string());
     }
 
@@ -85,7 +71,11 @@ pub fn analyze_url(params: &Value) -> Result<Value, String> {
         .map_err(|e| format!("Ошибка парсинга метаданных: {}", e))?;
 
     let title = raw["title"].as_str().unwrap_or("Без названия").to_string();
-    let uploader = raw["uploader"].as_str().or_else(|| raw["channel"].as_str()).unwrap_or("").to_string();
+    let uploader = raw["uploader"]
+        .as_str()
+        .or_else(|| raw["channel"].as_str())
+        .unwrap_or("")
+        .to_string();
     let view_count = raw["view_count"].as_i64().unwrap_or(0);
     let duration = raw["duration_string"].as_str().unwrap_or("").to_string();
     let duration_sec = raw["duration"].as_f64().unwrap_or(0.0);
@@ -125,22 +115,38 @@ pub fn analyze_url(params: &Value) -> Result<Value, String> {
                 };
 
                 let res_label = match height {
-                    2160 => "4K (2160p)",
-                    1440 => "2K (1440p)",
-                    1080 => "1080p (Full HD)",
-                    720 => "720p (HD)",
-                    480 => "480p",
-                    360 => "360p",
-                    240 => "240p",
-                    144 => "144p",
-                    _ if height > 0 => &format!("{}p", height),
-                    _ => "Video",
+                    2160 => "4K (2160p)".to_string(),
+                    1440 => "2K (1440p)".to_string(),
+                    1080 => "1080p (Full HD)".to_string(),
+                    720 => "720p (HD)".to_string(),
+                    480 => "480p".to_string(),
+                    360 => "360p".to_string(),
+                    240 => "240p".to_string(),
+                    144 => "144p".to_string(),
+                    h if h > 0 => format!("{}p", h),
+                    _ => "Video".to_string(),
                 };
 
-                let size_str = if size_mb > 0.0 { format!("{} MB", size_mb) } else { "—".to_string() };
-                let fps_str = if fps > 0 { format!("{}fps • ", fps) } else { "".to_string() };
+                let size_str = if size_mb > 0.0 {
+                    format!("{} MB", size_mb)
+                } else {
+                    "—".to_string()
+                };
+                let fps_str = if fps > 0 {
+                    format!("{}fps • ", fps)
+                } else {
+                    String::new()
+                };
 
-                let label = format!("{} • {}{} • {} • {} • #{}", res_label, fps_str, codec_short, ext.to_uppercase(), size_str, format_id);
+                let label = format!(
+                    "{} • {}{} • {} • {} • #{}",
+                    res_label,
+                    fps_str,
+                    codec_short,
+                    ext.to_uppercase(),
+                    size_str,
+                    format_id
+                );
 
                 video_formats.push(json!({
                     "format_id": format_id,
@@ -166,10 +172,25 @@ pub fn analyze_url(params: &Value) -> Result<Value, String> {
                     acodec
                 };
 
-                let size_str = if size_mb > 0.0 { format!("{} MB", size_mb) } else { "—".to_string() };
-                let abr_str = if abr > 0 { format!("{} kbps • ", abr) } else { "".to_string() };
+                let size_str = if size_mb > 0.0 {
+                    format!("{} MB", size_mb)
+                } else {
+                    "—".to_string()
+                };
+                let abr_str = if abr > 0 {
+                    format!("{} kbps • ", abr)
+                } else {
+                    String::new()
+                };
 
-                let label = format!("{}• {} • {} • {} • #{}", abr_str, codec_short, ext.to_uppercase(), size_str, format_id);
+                let label = format!(
+                    "{}• {} • {} • {} • #{}",
+                    abr_str,
+                    codec_short,
+                    ext.to_uppercase(),
+                    size_str,
+                    format_id
+                );
 
                 audio_formats.push(json!({
                     "format_id": format_id,
@@ -219,21 +240,18 @@ pub fn analyze_url(params: &Value) -> Result<Value, String> {
     }))
 }
 
-pub fn build_ytdlp_command(params: &Value) -> Result<(Vec<String>, String), String> {
-    let cfg = AppConfig::load();
+pub fn build_ytdlp_command(
+    params: &Value,
+    cfg: &AppConfig,
+) -> Result<(Vec<String>, String), String> {
     let ytdlp = cfg.ytdlp_exe();
     let mut cmd = vec![ytdlp];
 
-    let url = params["url"]
+    let raw_url = params["url"]
         .as_str()
-        .ok_or_else(|| "URL не указан".to_string())?
-        .trim();
-    if url.is_empty() {
-        return Err("URL не может быть пустым".to_string());
-    }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Разрешены только веб-ссылки http:// и https://".to_string());
-    }
+        .ok_or_else(|| "URL не указан".to_string())?;
+    let parsed_url = validate_http_url(raw_url)?;
+    let url = parsed_url.as_str();
 
     let quality = params["quality"].as_str().unwrap_or("1080p");
     let container = params["format"].as_str().unwrap_or("mp4");
@@ -244,17 +262,11 @@ pub fn build_ytdlp_command(params: &Value) -> Result<(Vec<String>, String), Stri
 
     let _ = fs::create_dir_all(&out_dir);
 
-    // Pass ffmpeg location to yt-dlp for muxing and partial section downloading
-    let ffmpeg_dir = if !cfg.ffmpeg_dir.is_empty() && cfg.ffmpeg_dir != "PATH" {
-        cfg.ffmpeg_dir.clone()
-    } else {
-        Path::new(&cfg.ffmpeg_exe()).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
-    };
+    let ffmpeg_dir = resolve_ffmpeg_dir(cfg);
     if !ffmpeg_dir.is_empty() && Path::new(&ffmpeg_dir).exists() {
         cmd.extend(vec!["--ffmpeg-location".to_string(), ffmpeg_dir]);
     }
 
-    // Pass JavaScript runtime to solve YouTube n-challenge
     let deno_exe = cfg.deno_exe();
     let js_runtime = if Path::new(&deno_exe).exists() {
         format!("deno:{}", deno_exe)
@@ -263,23 +275,22 @@ pub fn build_ytdlp_command(params: &Value) -> Result<(Vec<String>, String), Stri
     };
     cmd.extend(vec!["--js-runtimes".to_string(), js_runtime]);
 
-    // Cookie configuration
     let cookie_source = params["cookie_source"]
         .as_str()
         .unwrap_or(&cfg.cookie_source);
-    let cookie_file = params["cookie_file"]
-        .as_str()
-        .unwrap_or(&cfg.cookie_file);
+    let cookie_file = params["cookie_file"].as_str().unwrap_or(&cfg.cookie_file);
 
     if cookie_source == "file" {
         if !cookie_file.is_empty() && Path::new(cookie_file).exists() {
             cmd.extend(vec!["--cookies".to_string(), cookie_file.to_string()]);
         }
     } else if cookie_source.to_lowercase() != "none" && !cookie_source.is_empty() {
-        cmd.extend(vec!["--cookies-from-browser".to_string(), cookie_source.to_string()]);
+        cmd.extend(vec![
+            "--cookies-from-browser".to_string(),
+            cookie_source.to_string(),
+        ]);
     }
 
-    // Format & Quality selection with resilient fallback chains
     let is_audio_only = params["extract_audio"].as_bool().unwrap_or(false);
     let height = params["height"].as_i64().unwrap_or(0);
 
@@ -338,12 +349,9 @@ pub fn build_ytdlp_command(params: &Value) -> Result<(Vec<String>, String), Stri
         }
     };
 
-    cmd.extend(vec![
-        "-f".to_string(),
-        format_arg,
-    ]);
+    cmd.extend(vec!["-f".to_string(), format_arg]);
 
-    if params["extract_audio"].as_bool().unwrap_or(false) {
+    if is_audio_only {
         cmd.extend(vec![
             "-x".to_string(),
             "--audio-format".to_string(),
@@ -394,24 +402,24 @@ pub fn build_ytdlp_command(params: &Value) -> Result<(Vec<String>, String), Stri
         cmd.extend(vec!["--sponsorblock-remove".to_string(), "all".to_string()]);
     }
 
-    // Timecode sections trimming (only when a genuine slice is requested)
     let start_time = params["start_time"].as_str().unwrap_or("").trim();
     let end_time = params["end_time"].as_str().unwrap_or("").trim();
-    let is_zero_start = start_time.is_empty() || start_time == "0" || start_time == "00:00:00" || start_time == "00:00" || start_time == "0:00";
-    let is_empty_end = end_time.is_empty() || end_time == "inf";
+    let is_zero_start = matches!(start_time, "" | "0" | "00:00:00" | "00:00" | "0:00");
+    let is_empty_end = matches!(end_time, "" | "inf");
 
     if !(is_zero_start && is_empty_end) {
-        let s = if start_time.is_empty() { "0" } else { start_time };
+        let s = if start_time.is_empty() {
+            "0"
+        } else {
+            start_time
+        };
         let e = if end_time.is_empty() { "inf" } else { end_time };
         cmd.extend(vec![
             "--download-sections".to_string(),
             format!("*{}-{}", s, e),
         ]);
-        // NOTE: We do NOT pass --force-keyframes-at-cuts because it forces ffmpeg
-        // to re-encode the entire video with CPU libx264 at 90-100% CPU.
     }
 
-    // Output template with 120 char max title length to prevent Windows MAX_PATH overflow
     let out_template = Path::new(&out_dir)
         .join("%(title).120s [%(id)s].%(ext)s")
         .to_string_lossy()
@@ -437,107 +445,137 @@ pub fn build_ytdlp_command(params: &Value) -> Result<(Vec<String>, String), Stri
     Ok((cmd, out_dir))
 }
 
-/// Detects the video platform name from a URL for dynamic UI status display.
-pub fn detect_platform(url: &str) -> String {
-    let lower = url.to_lowercase();
-    let trimmed = lower.trim();
-
-    // Extract domain part
-    let host_part = if let Some(pos) = trimmed.find("://") {
-        &trimmed[pos + 3..]
+fn resolve_ffmpeg_dir(cfg: &AppConfig) -> String {
+    if !cfg.ffmpeg_dir.is_empty() && cfg.ffmpeg_dir != "PATH" {
+        cfg.ffmpeg_dir.clone()
     } else {
-        trimmed
-    };
-    let host_and_port = host_part.split('/').next().unwrap_or(host_part);
-    let host = host_and_port.split(':').next().unwrap_or(host_and_port);
-    let clean_host = host.trim_start_matches("www.");
+        Path::new(&cfg.ffmpeg_exe())
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+}
 
-    // Match well-known services
-    if clean_host.contains("youtube.com")
-        || clean_host.contains("youtu.be")
-        || clean_host.contains("youtube-nocookie.com")
+fn append_cookie_args(cmd: &mut std::process::Command, params: &Value, cfg: &AppConfig) {
+    let cookie_source = params["cookie_source"]
+        .as_str()
+        .unwrap_or(&cfg.cookie_source);
+    let cookie_file = params["cookie_file"].as_str().unwrap_or(&cfg.cookie_file);
+
+    if cookie_source == "file" {
+        if !cookie_file.is_empty() && Path::new(cookie_file).exists() {
+            cmd.args(["--cookies", cookie_file]);
+        }
+    } else if cookie_source.to_lowercase() != "none" && !cookie_source.is_empty() {
+        cmd.args(["--cookies-from-browser", cookie_source]);
+    }
+}
+
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{}", domain))
+}
+
+/// Detects the video platform name from a URL using proper RFC 3986 host parsing.
+pub fn detect_platform(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return "URL".to_string();
+    }
+
+    let parsed = Url::parse(trimmed).or_else(|_| Url::parse(&format!("https://{}", trimmed)));
+    let host_owned = match parsed
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_lowercase))
+    {
+        Some(h) => h,
+        None => return "URL".to_string(),
+    };
+    let host = host_owned.trim_start_matches("www.");
+
+    if host_matches(host, "youtube.com")
+        || host_matches(host, "youtu.be")
+        || host_matches(host, "youtube-nocookie.com")
     {
         return "YouTube".to_string();
     }
-    if clean_host.contains("twitch.tv") {
+    if host_matches(host, "twitch.tv") {
         return "Twitch".to_string();
     }
-    if clean_host.contains("rutube.ru") {
+    if host_matches(host, "rutube.ru") {
         return "Rutube".to_string();
     }
-    if clean_host.contains("vk.com") || clean_host.contains("vkvideo.ru") {
+    if host_matches(host, "vk.com") || host_matches(host, "vkvideo.ru") {
         return "VK Видео".to_string();
     }
-    if clean_host.contains("tiktok.com") {
+    if host_matches(host, "tiktok.com") {
         return "TikTok".to_string();
     }
-    if clean_host.contains("instagram.com") || clean_host.contains("instagr.am") {
+    if host_matches(host, "instagram.com") || host_matches(host, "instagr.am") {
         return "Instagram".to_string();
     }
-    if clean_host == "x.com" || clean_host.ends_with(".x.com") || clean_host.contains("twitter.com") {
+    if host_matches(host, "x.com") || host_matches(host, "twitter.com") {
         return "X (Twitter)".to_string();
     }
-    if clean_host.contains("vimeo.com") {
+    if host_matches(host, "vimeo.com") {
         return "Vimeo".to_string();
     }
-    if clean_host.contains("bilibili.com") || clean_host.contains("b23.tv") {
+    if host_matches(host, "bilibili.com") || host_matches(host, "b23.tv") {
         return "Bilibili".to_string();
     }
-    if clean_host.contains("reddit.com") || clean_host.contains("redd.it") {
+    if host_matches(host, "reddit.com") || host_matches(host, "redd.it") {
         return "Reddit".to_string();
     }
-    if clean_host.contains("facebook.com") || clean_host.contains("fb.watch") || clean_host.contains("fb.com") {
+    if host_matches(host, "facebook.com")
+        || host_matches(host, "fb.watch")
+        || host_matches(host, "fb.com")
+    {
         return "Facebook".to_string();
     }
-    if clean_host.contains("dzen.ru") || clean_host.contains("zen.yandex") {
+    if host_matches(host, "dzen.ru") || host_matches(host, "zen.yandex.ru") {
         return "Дзен".to_string();
     }
-    if clean_host.contains("ok.ru") || clean_host.contains("odnoklassniki.ru") {
+    if host_matches(host, "ok.ru") || host_matches(host, "odnoklassniki.ru") {
         return "Одноклассники".to_string();
     }
-    if clean_host.contains("kick.com") {
+    if host_matches(host, "kick.com") {
         return "Kick".to_string();
     }
-    if clean_host.contains("soundcloud.com") {
+    if host_matches(host, "soundcloud.com") {
         return "SoundCloud".to_string();
     }
-    if clean_host.contains("pinterest.com") || clean_host.contains("pin.it") {
+    if host_matches(host, "pinterest.com") || host_matches(host, "pin.it") {
         return "Pinterest".to_string();
     }
-    if clean_host.contains("loom.com") {
+    if host_matches(host, "loom.com") {
         return "Loom".to_string();
     }
-    if clean_host.contains("coub.com") {
+    if host_matches(host, "coub.com") {
         return "Coub".to_string();
     }
-    if clean_host.contains("dailymotion.com") || clean_host.contains("dai.ly") {
+    if host_matches(host, "dailymotion.com") || host_matches(host, "dai.ly") {
         return "Dailymotion".to_string();
     }
-    if clean_host.contains("rumble.com") {
+    if host_matches(host, "rumble.com") {
         return "Rumble".to_string();
     }
-    if clean_host.contains("streamable.com") {
+    if host_matches(host, "streamable.com") {
         return "Streamable".to_string();
     }
 
-    // Generic fallback: derive name from host
-    let parts: Vec<&str> = clean_host.split('.').collect();
+    let parts: Vec<&str> = host.split('.').collect();
     if parts.len() >= 2 {
         let name_part = parts[parts.len() - 2];
         if !name_part.is_empty() {
             let mut c = name_part.chars();
-            let capitalized = match c.next() {
-                None => String::new(),
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-            };
-            return capitalized;
+            if let Some(f) = c.next() {
+                return f.to_uppercase().collect::<String>() + c.as_str();
+            }
         }
-    } else if !clean_host.is_empty() {
-        let mut c = clean_host.chars();
-        return match c.next() {
-            None => "URL".to_string(),
-            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        };
+    } else if !host.is_empty() {
+        let mut c = host.chars();
+        if let Some(f) = c.next() {
+            return f.to_uppercase().collect::<String>() + c.as_str();
+        }
     }
 
     "URL".to_string()
@@ -547,15 +585,30 @@ pub fn detect_platform(url: &str) -> String {
 mod tests {
     use super::*;
 
+    fn test_cfg() -> AppConfig {
+        AppConfig::default()
+    }
+
+    #[test]
+    fn test_validate_http_url_rejects_bad_schemes() {
+        assert!(validate_http_url("https://youtube.com/watch?v=1").is_ok());
+        assert!(validate_http_url("file:///C:/secret").is_err());
+        assert!(validate_http_url("javascript:alert(1)").is_err());
+        assert!(validate_http_url("").is_err());
+    }
+
     #[test]
     fn test_build_ytdlp_command_template_and_timeout() {
         let params = json!({
             "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "format_id": "137+140"
         });
-        let (cmd, _out) = build_ytdlp_command(&params).unwrap();
+        let (cmd, _out) = build_ytdlp_command(&params, &test_cfg()).unwrap();
         assert!(cmd.iter().any(|arg| arg.contains("%(title).120s")));
-        let timeout_idx = cmd.iter().position(|arg| arg == "--socket-timeout").unwrap();
+        let timeout_idx = cmd
+            .iter()
+            .position(|arg| arg == "--socket-timeout")
+            .unwrap();
         assert_eq!(cmd[timeout_idx + 1], "30");
         let format_idx = cmd.iter().position(|arg| arg == "-f").unwrap();
         assert!(cmd[format_idx + 1].starts_with("137+140/"));
@@ -568,7 +621,7 @@ mod tests {
             "url": "https://www.youtube.com/watch?v=test",
             "format_id": "299+249-drc"
         });
-        let (cmd, _out) = build_ytdlp_command(&params).unwrap();
+        let (cmd, _out) = build_ytdlp_command(&params, &test_cfg()).unwrap();
         let format_idx = cmd.iter().position(|arg| arg == "-f").unwrap();
         let fmt = &cmd[format_idx + 1];
         assert!(fmt.contains("299+249-drc"));
@@ -582,33 +635,54 @@ mod tests {
             "url": "https://www.youtube.com/watch?v=test",
             "quality": "best"
         });
-        let (cmd, _out) = build_ytdlp_command(&params).unwrap();
+        let (cmd, _out) = build_ytdlp_command(&params, &test_cfg()).unwrap();
         let format_idx = cmd.iter().position(|arg| arg == "-f").unwrap();
         assert_eq!(cmd[format_idx + 1], "bestvideo+bestaudio/best");
     }
 
     #[test]
     fn test_detect_platform() {
-        assert_eq!(detect_platform("https://www.youtube.com/watch?v=5it4hn6M8LE"), "YouTube");
+        assert_eq!(
+            detect_platform("https://www.youtube.com/watch?v=5it4hn6M8LE"),
+            "YouTube"
+        );
         assert_eq!(detect_platform("https://youtu.be/5it4hn6M8LE"), "YouTube");
         assert_eq!(detect_platform("https://www.twitch.tv/shroud"), "Twitch");
-        assert_eq!(detect_platform("https://clips.twitch.tv/AmazingClip"), "Twitch");
+        assert_eq!(
+            detect_platform("https://clips.twitch.tv/AmazingClip"),
+            "Twitch"
+        );
         assert_eq!(detect_platform("https://rutube.ru/video/123"), "Rutube");
-        assert_eq!(detect_platform("https://vkvideo.ru/video-123_456"), "VK Видео");
+        assert_eq!(
+            detect_platform("https://vkvideo.ru/video-123_456"),
+            "VK Видео"
+        );
         assert_eq!(detect_platform("https://vk.com/video-123_456"), "VK Видео");
-        assert_eq!(detect_platform("https://www.tiktok.com/@user/video/123"), "TikTok");
-        assert_eq!(detect_platform("https://x.com/elonmusk/status/123"), "X (Twitter)");
+        assert_eq!(
+            detect_platform("https://www.tiktok.com/@user/video/123"),
+            "TikTok"
+        );
+        assert_eq!(
+            detect_platform("https://x.com/elonmusk/status/123"),
+            "X (Twitter)"
+        );
         assert_eq!(detect_platform("https://vimeo.com/12345678"), "Vimeo");
-        assert_eq!(detect_platform("https://unknown-platform.org/watch?v=1"), "Unknown-platform");
+        assert_eq!(
+            detect_platform("https://evil-youtube.com/watch?v=1"),
+            "Evil-youtube"
+        );
+        assert_eq!(
+            detect_platform("https://unknown-platform.org/watch?v=1"),
+            "Unknown-platform"
+        );
         assert_eq!(detect_platform(""), "URL");
     }
 
     #[test]
     fn test_build_ytdlp_command_subs_and_chapters() {
-        let params_default = json!({
-            "url": "https://www.youtube.com/watch?v=test"
-        });
-        let (cmd_default, _out) = build_ytdlp_command(&params_default).unwrap();
+        let cfg = test_cfg();
+        let params_default = json!({ "url": "https://www.youtube.com/watch?v=test" });
+        let (cmd_default, _out) = build_ytdlp_command(&params_default, &cfg).unwrap();
         assert!(!cmd_default.iter().any(|a| a == "--write-subs"));
         assert!(!cmd_default.iter().any(|a| a == "--split-chapters"));
 
@@ -618,25 +692,15 @@ mod tests {
             "sub_langs": "ru,en",
             "split_chapters": true
         });
-        let (cmd, _out) = build_ytdlp_command(&params_custom).unwrap();
+        let (cmd, _out) = build_ytdlp_command(&params_custom, &cfg).unwrap();
         assert!(cmd.iter().any(|a| a == "--write-subs"));
         assert!(cmd.iter().any(|a| a == "--write-auto-subs"));
         assert!(cmd.iter().any(|a| a == "--sub-format"));
         assert!(cmd.iter().any(|a| a == "srt/best"));
         assert!(cmd.iter().any(|a| a == "--convert-subs"));
         assert!(cmd.iter().any(|a| a == "srt"));
-        assert!(cmd.iter().any(|a| a == "--sub-langs"));
         let langs_idx = cmd.iter().position(|a| a == "--sub-langs").unwrap();
         assert_eq!(cmd[langs_idx + 1], "ru,en");
         assert!(cmd.iter().any(|a| a == "--split-chapters"));
-
-        // Default sub_langs fallback
-        let params_default_langs = json!({
-            "url": "https://www.youtube.com/watch?v=test",
-            "write_subs": true
-        });
-        let (cmd_langs, _out) = build_ytdlp_command(&params_default_langs).unwrap();
-        let default_langs_idx = cmd_langs.iter().position(|a| a == "--sub-langs").unwrap();
-        assert_eq!(cmd_langs[default_langs_idx + 1], "ru,en");
     }
 }

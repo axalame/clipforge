@@ -1,8 +1,30 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import type { DownloadHistoryItem } from "@/types";
 import { i18n } from "@/locales";
+import { useConfigStore } from "@/stores/config";
+import type {
+  BatchCompletePayload,
+  BatchFileStartPayload,
+  ComponentProgressPayload,
+  DownloadHistoryItem,
+  TaskCompletePayload,
+  TaskErrorPayload,
+  TaskProgressPayload,
+  TaskStartedPayload,
+} from "@/types";
 import { showAppNotification } from "@/utils/notification";
+
+interface BackendWindowCallbacks {
+  onTaskStarted?: (d: TaskStartedPayload) => void;
+  onTaskProgress?: (p: TaskProgressPayload) => void;
+  onTaskLog?: (line: string | { text?: string }) => void;
+  onTaskComplete?: (d: TaskCompletePayload) => void;
+  onTaskCancelled?: () => void;
+  onTaskError?: (d: TaskErrorPayload) => void;
+  onBatchFileStart?: (d: BatchFileStartPayload) => void;
+  onBatchComplete?: (d: BatchCompletePayload) => void;
+  onComponentProgress?: (data: ComponentProgressPayload) => void;
+}
 
 export const useTaskStore = defineStore("task", () => {
   const isRunning = ref<boolean>(false);
@@ -14,11 +36,25 @@ export const useTaskStore = defineStore("task", () => {
   const latestOutput = ref<string>("");
   const terminalLogs = ref<string>("");
 
-  // Download history
+  // Load download history and recover items left stuck in "downloading" after an abrupt exit
   const loadHistory = (): DownloadHistoryItem[] => {
     try {
-      const h = localStorage.getItem("yt_download_history");
-      return h ? JSON.parse(h) : [];
+      const raw = localStorage.getItem("yt_download_history");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as DownloadHistoryItem[];
+      if (!Array.isArray(parsed)) return [];
+      let changed = false;
+      const sanitized = parsed.map((item) => {
+        if (item.status === "downloading") {
+          changed = true;
+          return { ...item, status: "cancelled" as const, speed: "", eta: "" };
+        }
+        return item;
+      });
+      if (changed) {
+        localStorage.setItem("yt_download_history", JSON.stringify(sanitized.slice(0, 100)));
+      }
+      return sanitized;
     } catch {
       return [];
     }
@@ -28,7 +64,10 @@ export const useTaskStore = defineStore("task", () => {
 
   const saveHistory = () => {
     try {
-      localStorage.setItem("yt_download_history", JSON.stringify(downloadHistory.value.slice(0, 100)));
+      localStorage.setItem(
+        "yt_download_history",
+        JSON.stringify(downloadHistory.value.slice(0, 100)),
+      );
     } catch {}
   };
 
@@ -42,24 +81,34 @@ export const useTaskStore = defineStore("task", () => {
     saveHistory();
   };
 
-  const t = (key: string, params?: Record<string, any>) => (i18n.global as any).t(key, params);
+  const t = (key: string, params?: Record<string, string | number>) =>
+    (i18n.global as unknown as { t: (k: string, p?: Record<string, string | number>) => string }).t(
+      key,
+      params,
+    );
 
-  // Setup global callbacks from backend
+  // Register all global backend event callbacks in one place
   const initBackendEvents = () => {
     if (typeof window === "undefined") return;
+    const win = window as unknown as BackendWindowCallbacks;
+    const configStore = useConfigStore();
 
-    (window as any).onTaskStarted = (d: any) => {
+    win.onComponentProgress = (data: ComponentProgressPayload) => {
+      configStore.handleComponentProgress(data);
+    };
+
+    win.onTaskStarted = (d: TaskStartedPayload) => {
       isRunning.value = true;
       progressPercent.value = 5;
       latestOutput.value = "";
       currentPlatform.value = d.platform || "";
-      const opName = d.platform ? t("download_from", { platform: d.platform }) : (d.operation || "");
+      const opName = d.platform ? t("download_from", { platform: d.platform }) : d.operation || "";
       currentOperation.value = opName;
       statusText.value = `${t("status_running_prefix")}${opName}`;
       terminalLogs.value += `[START] ${d.cmd || ""}\n`;
     };
 
-    (window as any).onTaskProgress = (p: any) => {
+    win.onTaskProgress = (p: TaskProgressPayload) => {
       if (p.percent >= 0) {
         progressPercent.value = p.percent;
         if (currentOperation.value) {
@@ -71,7 +120,7 @@ export const useTaskStore = defineStore("task", () => {
       const m: string[] = [];
       if (p.speed) m.push(`${t("status_speed_prefix")}${p.speed}`);
       if (p.eta) m.push(`ETA: ${p.eta}`);
-      if (p.size) m.push(`${t("status_size_prefix")}${p.size}`);
+      if (p.size || p.total_size) m.push(`${t("status_size_prefix")}${p.size || p.total_size}`);
       metricsText.value = m.join(" • ");
 
       const activeItem = downloadHistory.value.find((item) => item.status === "downloading");
@@ -82,16 +131,16 @@ export const useTaskStore = defineStore("task", () => {
       }
     };
 
-    (window as any).onTaskLog = (l: any) => {
-      const str = typeof l === "object" && l !== null && l.text ? l.text : l;
-      let newLogs = terminalLogs.value + str + "\n";
+    win.onTaskLog = (l: string | { text?: string }) => {
+      const str = typeof l === "object" && l !== null && l.text ? l.text : String(l);
+      let newLogs = `${terminalLogs.value}${str}\n`;
       if (newLogs.length > 250000) {
-        newLogs = "... [output truncated] ...\n" + newLogs.slice(-150000);
+        newLogs = `... [output truncated] ...\n${newLogs.slice(-150000)}`;
       }
       terminalLogs.value = newLogs;
     };
 
-    (window as any).onTaskComplete = (d: any) => {
+    win.onTaskComplete = (d: TaskCompletePayload) => {
       isRunning.value = false;
       progressPercent.value = 100;
       currentOperation.value = "";
@@ -110,18 +159,18 @@ export const useTaskStore = defineStore("task", () => {
         showAppNotification(
           "success",
           t("notify_download_success") || "Скачивание завершено",
-          activeItem.title || t("notify_video_downloaded") || "Видео успешно сохранено"
+          activeItem.title || t("notify_video_downloaded") || "Видео успешно сохранено",
         );
       } else {
         showAppNotification(
           "success",
           t("notify_video_ready") || "Видео готово",
-          d.message || t("notify_processing_finished") || "Обработка успешно завершена"
+          d.message || t("notify_processing_finished") || "Обработка успешно завершена",
         );
       }
     };
 
-    (window as any).onTaskCancelled = () => {
+    win.onTaskCancelled = () => {
       isRunning.value = false;
       progressPercent.value = 0;
       currentOperation.value = "";
@@ -138,11 +187,11 @@ export const useTaskStore = defineStore("task", () => {
       showAppNotification(
         "warning",
         t("notify_cancelled") || "Операция отменена",
-        t("notify_cancelled_desc") || "Процесс был остановлен пользователем"
+        t("notify_cancelled_desc") || "Процесс был остановлен пользователем",
       );
     };
 
-    (window as any).onTaskError = (d: any) => {
+    win.onTaskError = (d: TaskErrorPayload) => {
       isRunning.value = false;
       progressPercent.value = 0;
       currentOperation.value = "";
@@ -160,16 +209,16 @@ export const useTaskStore = defineStore("task", () => {
       showAppNotification(
         "error",
         t("status_op_failed") || "Ошибка выполнения",
-        d.error || t("status_download_failed") || "Произошла ошибка при выполнении"
+        d.error || t("status_download_failed") || "Произошла ошибка при выполнении",
       );
     };
 
-    (window as any).onBatchFileStart = (d: any) => {
+    win.onBatchFileStart = (d: BatchFileStartPayload) => {
       statusText.value = `${t("status_batch_item")} (${d.index}/${d.total}): ${d.name}`;
       terminalLogs.value += `\n--- File ${d.index}/${d.total}: ${d.name} ---\n`;
     };
 
-    (window as any).onBatchComplete = (d: any) => {
+    win.onBatchComplete = (d: BatchCompletePayload) => {
       isRunning.value = false;
       progressPercent.value = 100;
       statusText.value = `${t("status_batch_done")} (${d.processed}/${d.total})`;
@@ -178,7 +227,7 @@ export const useTaskStore = defineStore("task", () => {
       showAppNotification(
         "success",
         t("notify_batch_ready") || "Пакетная обработка завершена",
-        t("notify_batch_finished") || "Все файлы успешно обработаны"
+        t("notify_batch_finished") || "Все файлы успешно обработаны",
       );
     };
   };
@@ -197,7 +246,5 @@ export const useTaskStore = defineStore("task", () => {
     clearHistory,
     saveHistory,
     initBackendEvents,
-    bindWindowCallbacks: initBackendEvents,
-    isProcessing: isRunning,
   };
 });

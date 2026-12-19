@@ -376,8 +376,11 @@ const trimEndTotal = computed(() => {
 
 const currentTrimTimeFormatted = computed(() => formatTimecode(currentTrimTime.value));
 
-const onTrimVideoTimeUpdate = (e: any) => {
-  currentTrimTime.value = e.target.currentTime;
+const onTrimVideoTimeUpdate = (e: Event) => {
+  const target = e.target as HTMLVideoElement | null;
+  if (target) {
+    currentTrimTime.value = target.currentTime;
+  }
 };
 
 const setTrimStartFromCurrent = () => {
@@ -394,7 +397,7 @@ const onVideoError = () => {
 
 const openInWindowsPlayer = () => {
   if (queueStore.activeFilePath) {
-    apiClient.openInPlayer(queueStore.activeFilePath);
+    apiClient.previewFile(queueStore.activeFilePath);
   }
 };
 
@@ -403,7 +406,7 @@ const runOp = async (op: string) => {
     message.warning(t("msg_select_first"));
     return;
   }
-  const params: any = {};
+  const params: Record<string, unknown> = {};
   if (configStore.config.output_dir) params.output_dir = configStore.config.output_dir;
 
   if (op === "trim") {
@@ -427,7 +430,7 @@ const runBatch = async (op: string) => {
     message.warning(t("msg_queue_empty_batch"));
     return;
   }
-  const params: any = {};
+  const params: Record<string, unknown> = {};
   if (configStore.config.output_dir) params.output_dir = configStore.config.output_dir;
 
   if (op === "trim") {
@@ -453,7 +456,7 @@ const runMerge = async () => {
     return;
   }
   const paths = queueStore.fileQueue.map((f) => f.path);
-  const params: any = { files: paths };
+  const params: Record<string, unknown> = { files: paths };
   if (configStore.config.output_dir) params.output_dir = configStore.config.output_dir;
 
   await apiClient.startOperation("merge_videos", paths[0], params);

@@ -1,17 +1,22 @@
-import { defineStore } from "pinia";
-import { ref, computed } from "vue";
 import { darkTheme } from "naive-ui";
-import type { StudioNav, ThemeMode } from "@/types";
+import { defineStore } from "pinia";
+import { computed, ref } from "vue";
 import { i18n, setI18nLocale } from "@/locales";
+import type { StudioNav, ThemeMode } from "@/types";
 
 export const useAppStore = defineStore("app", () => {
   const activeNav = ref<StudioNav>("download");
-  const themeMode = ref<ThemeMode>((localStorage.getItem("studio_theme_mode") as ThemeMode) || "system");
+  const themeMode = ref<ThemeMode>(
+    (localStorage.getItem("studio_theme_mode") as ThemeMode) || "system",
+  );
 
-  const systemMedia = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  const systemMedia =
+    typeof window !== "undefined" && window.matchMedia
+      ? window.matchMedia("(prefers-color-scheme: dark)")
+      : null;
   const systemIsDark = ref(systemMedia ? systemMedia.matches : true);
 
-  if (systemMedia && systemMedia.addEventListener) {
+  if (systemMedia?.addEventListener) {
     systemMedia.addEventListener("change", (e) => {
       systemIsDark.value = e.matches;
       applyThemeClass();
@@ -50,7 +55,7 @@ export const useAppStore = defineStore("app", () => {
   };
 
   const currentLocale = computed(() => {
-    return (i18n.global.locale as any).value || "ru-RU";
+    return i18n.global.locale.value || "ru-RU";
   });
 
   const currentLang = computed(() => {

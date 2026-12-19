@@ -469,7 +469,7 @@ const runOp = async (op: string) => {
     message.warning(t("msg_select_first"));
     return;
   }
-  const params: any = {};
+  const params: Record<string, unknown> = {};
   if (configStore.config.output_dir) params.output_dir = configStore.config.output_dir;
 
   if (op === "crop") {
@@ -501,7 +501,7 @@ const runBatch = async (op: string) => {
     message.warning(t("msg_queue_empty_batch"));
     return;
   }
-  const params: any = {};
+  const params: Record<string, unknown> = {};
   if (configStore.config.output_dir) params.output_dir = configStore.config.output_dir;
 
   if (op === "crop") {

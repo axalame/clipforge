@@ -1,11 +1,29 @@
-export function showAppNotification(
-  type: "success" | "warning" | "error" | "info",
-  title: string,
-  content?: string
-) {
-  // 1. In-App Naive UI Notification
-  const n = (window as any).$notification;
-  if (n && n[type]) {
+type NotifyType = "success" | "warning" | "error" | "info";
+
+interface NaiveNotifyApi {
+  [key: string]:
+    | ((opts: {
+        title: string;
+        content?: string;
+        duration: number;
+        keepAliveOnHover: boolean;
+      }) => void)
+    | undefined;
+}
+
+interface NaiveMessageApi {
+  [key: string]: ((msg: string) => void) | undefined;
+}
+
+interface NotifyWindow {
+  $notification?: NaiveNotifyApi;
+  $message?: NaiveMessageApi;
+}
+
+export function showAppNotification(type: NotifyType, title: string, content?: string) {
+  const win = window as unknown as NotifyWindow;
+  const n = win.$notification;
+  if (n?.[type]) {
     n[type]({
       title,
       content,
@@ -13,32 +31,26 @@ export function showAppNotification(
       keepAliveOnHover: true,
     });
   } else {
-    const m = (window as any).$message;
-    if (m && m[type]) {
-      m[type](`${title}${content ? ": " + content : ""}`);
+    const m = win.$message;
+    if (m?.[type]) {
+      m[type](`${title}${content ? `: ${content}` : ""}`);
     }
   }
 
-  // 2. Windows Native Toast notification (via Web Notification API in WebView2)
+  // Windows Native Toast notification (via Web Notification API in WebView2)
   try {
     if (typeof window !== "undefined" && "Notification" in window) {
       if (Notification.permission === "granted") {
-        new Notification(title, {
-          body: content,
-          icon: "/favicon.ico",
-        });
+        new Notification(title, { body: content, icon: "/favicon.ico" });
       } else if (Notification.permission !== "denied") {
         Notification.requestPermission().then((permission) => {
           if (permission === "granted") {
-            new Notification(title, {
-              body: content,
-              icon: "/favicon.ico",
-            });
+            new Notification(title, { body: content, icon: "/favicon.ico" });
           }
         });
       }
     }
-  } catch (err) {
+  } catch {
     // Graceful fallback if platform restricts Notifications
   }
 }

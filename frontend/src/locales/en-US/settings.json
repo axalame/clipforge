@@ -54,5 +54,19 @@
   "msg_download_error": "Failed to download component",
   "msg_downloading_all": "Downloading all required components... This may take a minute.",
   "msg_download_all_success": "All components (yt-dlp, Deno, FFmpeg) installed successfully!",
-  "msg_download_all_partial": "Installation completed with warnings. Check component statuses."
+  "msg_download_all_partial": "Installation completed with warnings. Check component statuses.",
+  "msg_app_update_error": "Failed to check for updates",
+  "msg_network_error": "Network error: ",
+  "msg_update_url_missing": "Download URL not found",
+  "msg_update_downloading": "Downloading installer... Please wait.",
+  "msg_update_install_error": "Failed to install update",
+  "msg_update_failed": "Update error: ",
+  "app_update_title": "Application Updates",
+  "update_available": "Update available",
+  "up_to_date": "Up to date",
+  "check_for_updates": "Check for updates",
+  "download_and_install": "Download & install",
+  "app_update_desc": "Automatic update check and installation directly from the official GitHub repository.",
+  "current_version": "Current version",
+  "latest_version": "Latest version"
 }

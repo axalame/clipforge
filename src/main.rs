@@ -1,18 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod api;
 mod config;
-mod ffmpeg_builder;
+mod ffmpeg;
 mod media_info;
 mod media_server;
 mod process_runner;
+mod rpc;
 mod single_instance;
+mod state;
+mod tools_installer;
+mod updater;
+mod win;
 mod ytdlp_runner;
 
-use api::{Api, UserEvent};
 use media_server::start_media_server;
+use rpc::{Api, UserEvent};
 use serde_json::Value;
-use std::sync::Arc;
+use state::AppState;
+use std::sync::{mpsc, Arc, Mutex};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -21,7 +26,12 @@ use tao::{
 };
 use wry::WebViewBuilder;
 
-const POLYFILL_JS: &str = r#"
+const DEV_SERVER_ADDR: &str = "127.0.0.1:5173";
+const DEV_SERVER_URL: &str = "http://localhost:5173";
+const IPC_WORKER_COUNT: usize = 4;
+
+const BRIDGE_JS: &str = r#"
+window.__rpcNextId = 1;
 window.__rpcCallbacks = {};
 window.__resolveRpc = function(id, res) {
   if (window.__rpcCallbacks[id]) {
@@ -35,13 +45,13 @@ window.__rejectRpc = function(id, err) {
     delete window.__rpcCallbacks[id];
   }
 };
-window.pywebview = {
+window.__clipforge = {
   api: new Proxy({}, {
     get: function(target, prop) {
       return function() {
         var args = Array.prototype.slice.call(arguments);
         return new Promise(function(resolve, reject) {
-          var id = Math.random().toString(36).substring(2);
+          var id = String(window.__rpcNextId++);
           window.__rpcCallbacks[id] = { resolve: resolve, reject: reject };
           window.ipc.postMessage(JSON.stringify({ id: id, method: prop, args: args }));
         });
@@ -49,7 +59,7 @@ window.pywebview = {
     }
   })
 };
-window.dispatchEvent(new Event('pywebviewready'));
+window.dispatchEvent(new Event('clipforgeready'));
 "#;
 
 fn load_app_icon() -> Option<tao::window::Icon> {
@@ -68,6 +78,40 @@ fn load_tray_icon() -> Option<tray_icon::Icon> {
     }
 }
 
+struct IpcRequest {
+    id: String,
+    method: String,
+    args: Value,
+}
+
+fn spawn_ipc_pool(
+    api: Arc<Api>,
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+) -> mpsc::SyncSender<IpcRequest> {
+    let (tx, rx) = mpsc::sync_channel::<IpcRequest>(64);
+    let rx = Arc::new(Mutex::new(rx));
+
+    for _ in 0..IPC_WORKER_COUNT {
+        let rx_clone = rx.clone();
+        let api_ref = api.clone();
+        let proxy_ref = proxy.clone();
+        std::thread::spawn(move || loop {
+            let job = {
+                let Ok(guard) = rx_clone.lock() else { break };
+                guard.recv()
+            };
+            let Ok(req) = job else { break };
+            let result = api_ref.handle_rpc(&req.method, &req.args);
+            let res_str = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_string());
+            let id_escaped = serde_json::to_string(&req.id).unwrap_or_else(|_| "\"\"".to_string());
+            let js = format!("window.__resolveRpc({}, {});", id_escaped, res_str);
+            let _ = proxy_ref.send_event(UserEvent::EvalJs(js));
+        });
+    }
+
+    tx
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 0. Single instance check: prevent multiple concurrent instances
     let _single_instance_guard = match single_instance::check_single_instance() {
@@ -75,26 +119,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => return Ok(()),
     };
 
-    // 1. Start media streaming server on 127.0.0.1 (assigned free port)
-    let media_server_url = start_media_server();
+    // 1. Initialize shared app state and start embedded local media server
+    let app_state = AppState::new();
+    let media_server_url = start_media_server(app_state.clone());
     println!("Native Rust Media Server listening at {}", media_server_url);
 
     // 2. Initialize Tao Event Loop with UserEvent support
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    // Set up tray event forwarding to Tao event loop
     let proxy_tray = proxy.clone();
     tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
         let _ = proxy_tray.send_event(UserEvent::TrayIconEvent(event));
     }));
 
     let proxy_menu = proxy.clone();
-    tray_icon::menu::MenuEvent::set_event_handler(Some(move |event| {
+    tray_icon::menu::MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let _ = proxy_menu.send_event(UserEvent::MenuEvent(event));
-    }));
+    })));
 
-    // Create system tray menu
     let tray_menu = tray_icon::menu::Menu::new();
     let show_item = tray_icon::menu::MenuItem::new("Открыть ClipForge", true, None);
     let quit_item = tray_icon::menu::MenuItem::new("Выход", true, None);
@@ -104,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut tray_builder = tray_icon::TrayIconBuilder::new()
         .with_menu(Box::new(tray_menu))
-        .with_tooltip("ClipForge ⚡")
+        .with_tooltip("ClipForge")
         .with_menu_on_left_click(false);
 
     if let Some(tray_icon_img) = load_tray_icon() {
@@ -126,56 +169,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = window_builder.build(&event_loop)?;
     single_instance::register_main_window(&window, proxy.clone());
 
-    // 4. Initialize API controller
-    let api = Arc::new(Api::new(proxy.clone()));
-    let api_clone = api.clone();
-    let proxy_for_ipc = proxy.clone();
+    // 4. Initialize API controller and bounded IPC worker pool
+    let api = Arc::new(Api::new(app_state, proxy.clone()));
+    let ipc_tx = spawn_ipc_pool(api.clone(), proxy.clone());
 
     let data_dir = if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        std::path::PathBuf::from(local_app_data).join("ClipForge").join("EBWebView")
+        std::path::PathBuf::from(local_app_data)
+            .join("ClipForge")
+            .join("EBWebView")
     } else {
         std::env::temp_dir().join("ClipForge").join("EBWebView")
     };
     let _ = std::fs::create_dir_all(&data_dir);
     let mut web_context = wry::WebContext::new(Some(data_dir));
 
-    // 5. Select target URL: probe for Vite dev server at http://127.0.0.1:5173 for live HMR
-    let mut target_url = media_server_url.clone();
-    if let Ok(addr) = "127.0.0.1:5173".parse() {
-        if let Ok(stream) = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(150)) {
+    // 5. Select target URL: probe for Vite dev server on 127.0.0.1:5173 for live HMR
+    let mut target_url = media_server_url;
+    if let Ok(addr) = DEV_SERVER_ADDR.parse() {
+        if let Ok(stream) =
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(150))
+        {
             drop(stream);
-            println!("[DevMode] Vite dev server detected at http://127.0.0.1:5173! Connecting for live HMR...");
-            target_url = "http://localhost:5173".to_string();
+            println!(
+                "[DevMode] Vite dev server detected at {}! Connecting for live HMR...",
+                DEV_SERVER_URL
+            );
+            target_url = DEV_SERVER_URL.to_string();
         }
     }
 
-    // Build native WebView2 instance
-    let webview = WebViewBuilder::with_web_context(&mut web_context)
+    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&target_url)
-        .with_devtools(true)
-        .with_initialization_script(POLYFILL_JS)
+        .with_devtools(cfg!(debug_assertions))
+        .with_initialization_script(BRIDGE_JS)
         .with_ipc_handler(move |req| {
-            let body = req.body();
-            if let Ok(val) = serde_json::from_str::<Value>(body) {
-                let id = val["id"].as_str().unwrap_or("").to_string();
-                let method = val["method"].as_str().unwrap_or("").to_string();
-                let args = val["args"].clone();
-
-                let api_ref = api_clone.clone();
-                let proxy_ref = proxy_for_ipc.clone();
-
-                std::thread::spawn(move || {
-                    let result = api_ref.handle_rpc(&method, &args);
-                    let res_str = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_string());
-                    let id_escaped = serde_json::to_string(&id).unwrap_or_else(|_| "\"\"".to_string());
-                    let js = format!("window.__resolveRpc({}, {});", id_escaped, res_str);
-                    let _ = proxy_ref.send_event(UserEvent::EvalJs(js));
-                });
+            if let Ok(val) = serde_json::from_str::<Value>(req.body()) {
+                let job = IpcRequest {
+                    id: val["id"].as_str().unwrap_or("").to_string(),
+                    method: val["method"].as_str().unwrap_or("").to_string(),
+                    args: val["args"].clone(),
+                };
+                let _ = ipc_tx.try_send(job);
             }
         })
         .build(&window)?;
 
-    let api_exit = api.clone();
+    let api_exit = api;
 
     // 6. Run native Tao event loop
     event_loop.run(move |event, _, control_flow| {
@@ -220,7 +259,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                // Вместо выхода из программы скрываем окно в трей
                 window.set_visible(false);
             }
             _ => (),

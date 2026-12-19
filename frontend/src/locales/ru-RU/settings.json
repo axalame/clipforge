@@ -54,5 +54,19 @@
   "msg_download_error": "Ошибка загрузки компонента",
   "msg_downloading_all": "Загрузка всех необходимых компонентов... Это может занять пару минут.",
   "msg_download_all_success": "Все компоненты (yt-dlp, Deno, FFmpeg) успешно установлены!",
-  "msg_download_all_partial": "Установка завершена. Проверьте статус компонентов."
+  "msg_download_all_partial": "Установка завершена. Проверьте статус компонентов.",
+  "msg_app_update_error": "Ошибка проверки обновлений",
+  "msg_network_error": "Сбой сети: ",
+  "msg_update_url_missing": "Ссылка на скачивание не найдена",
+  "msg_update_downloading": "Скачивание установщика... Пожалуйста, подождите.",
+  "msg_update_install_error": "Ошибка установки обновления",
+  "msg_update_failed": "Ошибка при обновлении: ",
+  "app_update_title": "Обновление приложения",
+  "update_available": "Доступно обновление",
+  "up_to_date": "Актуальная версия",
+  "check_for_updates": "Проверить обновления",
+  "download_and_install": "Скачать и обновить",
+  "app_update_desc": "Автоматическая проверка и установка обновлений напрямую с официального репозитория GitHub.",
+  "current_version": "Текущая версия",
+  "latest_version": "Последняя версия"
 }

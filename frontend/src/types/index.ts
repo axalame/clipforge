@@ -1,29 +1,49 @@
 export type StudioNav =
-  | "download"
-  | "trim"
-  | "geometry"
-  | "effects"
-  | "audio"
-  | "export"
-  | "media"
-  | "settings";
+  "download" | "trim" | "geometry" | "effects" | "audio" | "export" | "media" | "settings";
 
 export type ThemeMode = "system" | "dark" | "light";
 
+export interface VideoStreamInfo {
+  codec: string;
+  codec_long: string;
+  width: number;
+  height: number;
+  resolution: string;
+  fps: number;
+  aspect_ratio: string;
+  pix_fmt: string;
+}
+
+export interface AudioStreamInfo {
+  codec: string;
+  codec_long: string;
+  sample_rate: number;
+  channels: number;
+  bitrate_kbps: number;
+}
+
+export interface MediaTags {
+  title: string;
+  artist: string;
+  comment: string;
+  date: string;
+}
+
+/** Matches the JSON returned by Rust `media_info::get_media_info`. */
 export interface MediaStreamTechSpecs {
-  width?: number;
-  height?: number;
-  video_codec?: string;
-  fps?: number;
+  ok?: boolean;
+  error?: string;
+  filename?: string;
+  path?: string;
+  size_bytes?: number;
+  size_mb?: number;
   duration?: number;
   duration_str?: string;
-  audio_codec?: string;
   bitrate_kbps?: number;
-  bitrate?: number;
-  size_mb?: number;
-  size?: number;
   format_name?: string;
-  [key: string]: any;
+  video?: VideoStreamInfo | null;
+  audio?: AudioStreamInfo | null;
+  tags?: MediaTags;
 }
 
 export interface QueueFileItem {
@@ -43,14 +63,10 @@ export interface YtVideoFormat {
   resolution?: string;
   ext?: string;
   fps?: number;
-  vcodec?: string;
-  acodec?: string;
-  filesize_approx?: number;
+  codec?: string;
+  abr?: number;
   size_mb?: number;
-  tbr?: number;
-  asr?: number;
-  is_video?: boolean;
-  is_audio?: boolean;
+  label?: string;
 }
 
 export interface YtVideoMetadata {
@@ -58,6 +74,7 @@ export interface YtVideoMetadata {
   title: string;
   thumbnail?: string;
   duration?: string;
+  duration_sec?: number;
   resolution?: string;
   uploader?: string;
   view_count?: number;
@@ -84,18 +101,66 @@ export interface DownloadHistoryItem {
   eta?: string;
   error?: string;
   timestamp?: number;
-  [key: string]: any;
+}
+
+export interface ToolStatusEntry {
+  ok: boolean;
+  version?: string;
+  path?: string;
+  channel?: string;
+  msg?: string;
+}
+
+export interface BackendToolsStatus {
+  ytdlp?: ToolStatusEntry;
+  deno?: ToolStatusEntry;
+  ffmpeg?: ToolStatusEntry;
+  ffprobe?: ToolStatusEntry;
+  cookie?: { ok: boolean; path: string };
+  output_dir?: { ok: boolean; path: string };
+}
+
+/** Backend response payload from Rust `get_config` / `save_config`. */
+export interface BackendConfigResponse {
+  app_version?: string;
+  ffmpeg_dir?: string;
+  ytdlp_path?: string;
+  deno_path?: string;
+  ytdlp_channel?: string;
+  cookie_source?: string;
+  cookie_file?: string;
+  output_dir?: string;
+  tools?: BackendToolsStatus;
+  media_server_url?: string;
 }
 
 export interface AppConfig {
-  ffmpeg_path?: string;
-  ffprobe_path?: string;
-  ytdlp_path?: string;
-  deno_path?: string;
-  output_dir?: string;
-  cookies_file?: string;
-  ytdlp_channel?: string;
-  [key: string]: any;
+  ffmpeg_dir: string;
+  ytdlp_path: string;
+  deno_path: string;
+  output_dir: string;
+  cookie_file: string;
+  cookie_source: string;
+  ytdlp_channel: string;
+}
+
+export interface AppUpdateInfo {
+  ok?: boolean;
+  has_update?: boolean;
+  current_version?: string;
+  latest_version?: string;
+  download_url?: string;
+  sha256?: string;
+  release_name?: string;
+  release_notes?: string;
+  size?: number;
+  msg?: string;
+}
+
+export interface ComponentProgressPayload {
+  component: string;
+  message: string;
+  percent: number;
 }
 
 export interface TaskProgressPayload {
@@ -103,10 +168,16 @@ export interface TaskProgressPayload {
   speed?: string;
   eta?: string;
   size?: string;
+  total_size?: string;
+  time?: string;
+  fps?: number;
+  frame?: number;
 }
 
-export interface TaskLogPayload {
-  text: string;
+export interface TaskStartedPayload {
+  operation?: string;
+  platform?: string;
+  cmd?: string;
 }
 
 export interface TaskCompletePayload {
@@ -116,4 +187,30 @@ export interface TaskCompletePayload {
 
 export interface TaskErrorPayload {
   error: string;
+}
+
+export interface BatchFileStartPayload {
+  index: number;
+  total: number;
+  name: string;
+}
+
+export interface BatchCompletePayload {
+  processed: number;
+  total: number;
+}
+
+export interface OperationResult {
+  ok?: boolean;
+  status?: string;
+  output?: string;
+  msg?: string;
+  error?: string;
+  has_update?: boolean;
+  is_latest?: boolean;
+  updated?: boolean;
+  remote_version?: string;
+  local_version?: string;
+  version?: string;
+  path?: string;
 }

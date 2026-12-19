@@ -1,0 +1,185 @@
+    /* URL Downloader Top Center Navigation */
+    .yt-nav-header {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      margin-bottom: 20px;
+      width: 100%;
+    }
+    .yt-header-tabs {
+      display: inline-flex;
+      background: var(--bg-panel);
+      padding: 4px;
+      border-radius: 9999px;
+      border: 1px solid var(--border-color);
+      gap: 4px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+    }
+    .yt-header-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 17px;
+      border: 1px solid transparent;
+      box-sizing: border-box;
+      border-radius: 9999px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-sub);
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      user-select: none;
+    }
+    .yt-header-tab:hover {
+      color: var(--text-main);
+      background: rgba(255, 255, 255, 0.05);
+    }
+    body.theme-light .yt-header-tab:hover {
+      background: rgba(0, 0, 0, 0.04);
+    }
+    .yt-header-tab.is-active {
+      background: rgba(16, 185, 129, 0.16);
+      color: #10b981;
+      font-weight: 500;
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+    body.theme-light .yt-header-tab.is-active {
+      background: #ffffff;
+      color: #059669;
+      border-color: rgba(16, 185, 129, 0.4);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+    .tab-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      background: rgba(16, 185, 129, 0.25);
+      color: #10b981;
+      line-height: 1.3;
+    }
+
+    /* History Filter Bar (Matching Screenshot) */
+    .history-filter-bar {
+      display: flex;
+      justify-content: space-around;
+      border-bottom: 1px solid var(--border-color);
+      padding: 0 12px;
+      margin-bottom: 24px;
+      width: 100%;
+    }
+    .history-filter-item {
+      padding: 12px 20px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-sub);
+      cursor: pointer;
+      position: relative;
+      transition: all 0.2s ease;
+      user-select: none;
+      text-align: center;
+    }
+    .history-filter-item:hover {
+      color: var(--text-main);
+    }
+    .history-filter-item.is-active {
+      color: #10b981;
+      font-weight: 500;
+    }
+    .history-filter-item.is-active::after {
+      content: "";
+      position: absolute;
+      bottom: -1px;
+      left: 12px;
+      right: 12px;
+      height: 2.5px;
+      background: #10b981;
+      border-radius: 2px 2px 0 0;
+    }
+
+    /* Empty History State (Matching Screenshot) */
+    .history-empty-view {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 60px 20px;
+      gap: 14px;
+      color: var(--text-sub);
+    }
+    .empty-icon-box {
+      width: 64px;
+      height: 64px;
+      border-radius: 16px;
+      background: var(--bg-panel);
+      border: 1px dashed var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+    }
+    .empty-label {
+      font-size: 14px;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    /* History Items List */
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-width: 880px;
+      margin: 0 auto;
+      width: 100%;
+    }
+    .history-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      transition: all 0.2s ease;
+    }
+    .history-card:hover {
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+    .history-thumb {
+      width: 64px;
+      height: 44px;
+      border-radius: 6px;
+      object-fit: cover;
+      background: #000;
+      flex-shrink: 0;
+    }
+    .history-info {
+      flex: 1;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .history-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-main);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .history-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-sub);
+    }
+    .history-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }

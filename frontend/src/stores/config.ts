@@ -1,19 +1,21 @@
 import { defineStore } from "pinia";
-import { ref, computed } from "vue";
-import type { AppConfig } from "@/types";
+import { computed, ref } from "vue";
 import { apiClient } from "@/api/client";
+import type { AppConfig, AppUpdateInfo, ComponentProgressPayload } from "@/types";
 
 export const useConfigStore = defineStore("config", () => {
   const config = ref<AppConfig>({
-    ffmpeg_path: "ffmpeg",
-    ffprobe_path: "ffprobe",
+    ffmpeg_dir: "ffmpeg",
     ytdlp_path: "yt-dlp",
     deno_path: "deno",
     output_dir: "downloads",
-    cookies_file: "",
-    ytdlp_channel: "stable",
+    cookie_file: "",
+    cookie_source: "file",
+    ytdlp_channel: "Stable",
   });
 
+  const appVersion = ref("0.5.0");
+  const cookieOk = ref(false);
   const toolStatuses = ref({
     ytdlp: { ok: false, version: "", path: "", checking: false, downloading: false },
     deno: { ok: false, version: "", path: "", checking: false, downloading: false },
@@ -23,51 +25,41 @@ export const useConfigStore = defineStore("config", () => {
   const isDownloadingAll = ref(false);
   const downloadProgress = ref<Record<string, { percent: number; message: string }>>({});
   const hasMissingRequiredTools = computed(() => {
-    return !toolStatuses.value.ytdlp.ok || !toolStatuses.value.ffmpeg.ok || !toolStatuses.value.deno.ok;
+    return (
+      !toolStatuses.value.ytdlp.ok || !toolStatuses.value.ffmpeg.ok || !toolStatuses.value.deno.ok
+    );
   });
 
-  if (typeof window !== "undefined") {
-    (window as any).onComponentProgress = (data: { component: string; message: string; percent: number }) => {
-      downloadProgress.value[data.component] = {
-        percent: data.percent,
+  const handleComponentProgress = (data: ComponentProgressPayload) => {
+    downloadProgress.value[data.component] = {
+      percent: data.percent,
+      message: data.message,
+    };
+
+    if (isDownloadingAll.value) {
+      let overall = 0;
+      if (data.component === "ytdlp") {
+        overall = Math.round(data.percent * 0.25);
+      } else if (data.component === "deno") {
+        overall = 25 + Math.round(data.percent * 0.3);
+      } else if (data.component === "ffmpeg") {
+        overall = 55 + Math.round(data.percent * 0.45);
+      } else if (data.component === "all") {
+        overall = data.percent;
+      }
+      downloadProgress.value.all = {
+        percent: Math.min(overall, 100),
         message: data.message,
       };
+    }
+  };
 
-      if (isDownloadingAll.value) {
-        let overall = 0;
-        if (data.component === "ytdlp") {
-          overall = Math.round(data.percent * 0.25);
-        } else if (data.component === "deno") {
-          overall = 25 + Math.round(data.percent * 0.30);
-        } else if (data.component === "ffmpeg") {
-          overall = 55 + Math.round(data.percent * 0.45);
-        } else if (data.component === "all") {
-          overall = data.percent;
-        }
-        downloadProgress.value.all = {
-          percent: Math.min(overall, 100),
-          message: data.message,
-        };
-      }
-    };
-  }
-
-  const appUpdateInfo = ref<{
-    ok?: boolean;
-    has_update?: boolean;
-    current_version?: string;
-    latest_version?: string;
-    download_url?: string;
-    release_name?: string;
-    release_notes?: string;
-    size?: number;
-    msg?: string;
-  } | null>(null);
+  const appUpdateInfo = ref<AppUpdateInfo | null>(null);
 
   const checkAppUpdate = async () => {
     try {
-      const res: any = await apiClient.checkAppUpdate();
-      if (res && res.ok) {
+      const res = await apiClient.checkAppUpdate();
+      if (res?.ok) {
         appUpdateInfo.value = res;
       }
       return res;
@@ -79,16 +71,17 @@ export const useConfigStore = defineStore("config", () => {
 
   const fetchConfig = async () => {
     try {
-      const res: any = await apiClient.getConfig();
+      const res = await apiClient.getConfig();
       if (res) {
+        if (res.app_version) appVersion.value = res.app_version;
         config.value = {
-          ffmpeg_path: res.ffmpeg_dir || res.ffmpeg_path || "ffmpeg",
-          ffprobe_path: res.ffprobe_path || "ffprobe",
+          ffmpeg_dir: res.ffmpeg_dir || "ffmpeg",
           ytdlp_path: res.ytdlp_path || "yt-dlp",
           deno_path: res.deno_path || "deno",
           output_dir: res.output_dir || "downloads",
-          cookies_file: res.cookie_file || res.cookies_file || "",
-          ytdlp_channel: res.ytdlp_channel || "stable",
+          cookie_file: res.cookie_file || "",
+          cookie_source: res.cookie_source || "file",
+          ytdlp_channel: res.ytdlp_channel || "Stable",
         };
 
         if (res.tools) {
@@ -107,24 +100,21 @@ export const useConfigStore = defineStore("config", () => {
             toolStatuses.value.deno.version = res.tools.deno.version || "";
             toolStatuses.value.deno.path = res.tools.deno.path || "";
           }
+          if (res.tools.cookie) {
+            cookieOk.value = !!res.tools.cookie.ok;
+          }
         }
       }
-    } catch {}
+    } catch (e) {
+      console.error("fetchConfig error:", e);
+    }
   };
 
   const saveConfig = async (partial?: Partial<AppConfig>) => {
     if (partial) {
       config.value = { ...config.value, ...partial };
     }
-    const payload = {
-      ffmpeg_dir: config.value.ffmpeg_path,
-      ytdlp_path: config.value.ytdlp_path,
-      deno_path: config.value.deno_path,
-      output_dir: config.value.output_dir,
-      cookie_file: config.value.cookies_file,
-      ytdlp_channel: config.value.ytdlp_channel,
-    };
-    const res = await apiClient.saveConfig(payload);
+    const res = await apiClient.saveConfig(config.value);
     await fetchConfig();
     return res;
   };
@@ -133,16 +123,12 @@ export const useConfigStore = defineStore("config", () => {
     toolStatuses.value[name].checking = true;
     try {
       if (name === "ytdlp") {
-        const res = await apiClient.updateYtdlp();
-        return res;
+        return await apiClient.updateYtdlp();
       } else if (name === "deno") {
-        const res = await apiClient.checkDenoUpdate();
-        return res;
-      } else {
-        const res = await apiClient.checkFfmpegUpdate();
-        return res;
+        return await apiClient.checkDenoUpdate();
       }
-    } catch (e: any) {
+      return await apiClient.checkFfmpegUpdate();
+    } catch (e: unknown) {
       return { ok: false, msg: String(e) };
     } finally {
       toolStatuses.value[name].checking = false;
@@ -165,7 +151,7 @@ export const useConfigStore = defineStore("config", () => {
       const res = await apiClient.downloadTool(name);
       await fetchConfig();
       return res;
-    } catch (e: any) {
+    } catch (e: unknown) {
       return { ok: false, msg: String(e) };
     } finally {
       if (name === "all") {
@@ -185,15 +171,17 @@ export const useConfigStore = defineStore("config", () => {
 
   return {
     config,
+    appVersion,
+    cookieOk,
     toolStatuses,
     appUpdateInfo,
     fetchConfig,
-    loadConfig: fetchConfig,
     saveConfig,
     checkComponent,
     checkAllComponents,
     checkAppUpdate,
     downloadComponent,
+    handleComponentProgress,
     isDownloadingAll,
     downloadProgress,
     hasMissingRequiredTools,

@@ -1,92 +1,409 @@
-use crate::config::AppConfig;
-use percent_encoding::percent_decode_str;
+use crate::state::AppState;
+use crate::win::silent_cmd;
+use axum::{
+    body::Body,
+    extract::{Query, State},
+    http::{header, HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::get,
+    Router,
+};
 use rust_embed::RustEmbed;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+#[cfg(debug_assertions)]
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
-use tiny_http::{Header, Response, Server, StatusCode};
+use tokio::sync::Semaphore;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 static SERVER_PORT: AtomicU16 = AtomicU16::new(0);
+
+const MAX_FRAME_CACHE_ENTRIES: usize = 64;
+const MAX_CONCURRENT_FRAMES: usize = 2;
+const MAX_RANGE_SLICE: u64 = 2 * 1024 * 1024;
+
+const ALLOWED_IMAGES: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp", "ico"];
+const ALLOWED_MEDIA: &[&str] = &[
+    "mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "ts", "m4v", "mp3", "wav", "ogg", "m4a",
+    "flac", "aac", "opus",
+];
 
 #[derive(RustEmbed)]
 #[folder = "frontend/dist/"]
 struct Asset;
 
-pub fn start_media_server() -> String {
+struct FrameCache {
+    map: HashMap<(String, String), Vec<u8>>,
+    order: VecDeque<(String, String)>,
+}
+
+impl FrameCache {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, key: &(String, String)) -> Option<Vec<u8>> {
+        let val = self.map.get(key).cloned()?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.clone());
+        Some(val)
+    }
+
+    fn insert(&mut self, key: (String, String), data: Vec<u8>) {
+        if self.map.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+        } else if self.order.len() >= MAX_FRAME_CACHE_ENTRIES {
+            if let Some(evicted) = self.order.pop_front() {
+                self.map.remove(&evicted);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, data);
+    }
+}
+
+#[derive(Clone)]
+struct ServerState {
+    app: AppState,
+    frame_semaphore: Arc<Semaphore>,
+    frame_cache: Arc<Mutex<FrameCache>>,
+}
+
+pub fn start_media_server(app_state: AppState) -> String {
     let current = SERVER_PORT.load(Ordering::SeqCst);
     if current != 0 {
         return format!("http://127.0.0.1:{}", current);
     }
 
-    let server = Arc::new(Server::http("127.0.0.1:0").unwrap_or_else(|e| {
-        eprintln!("Warning: Dynamic port binding failed ({}), trying port 12633...", e);
-        Server::http("127.0.0.1:12633").unwrap_or_else(|e2| {
-            panic!("Critical: Failed to bind local media server: {}", e2);
-        })
-    }));
-    let port = server.server_addr().to_ip().map(|ip| ip.port()).unwrap_or(0);
-    SERVER_PORT.store(port, Ordering::SeqCst);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<u16>(1);
+    let state = ServerState {
+        app: app_state,
+        frame_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_FRAMES)),
+        frame_cache: Arc::new(Mutex::new(FrameCache::new())),
+    };
 
-    let server_clone = server.clone();
     thread::spawn(move || {
-        for request in server_clone.incoming_requests() {
-            let server_ref = server_clone.clone();
-            thread::spawn(move || {
-                let _ = handle_request(request);
-                drop(server_ref);
-            });
-        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("Failed to initialize media server runtime");
+
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("Critical: Failed to bind local media server");
+            let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+            SERVER_PORT.store(port, Ordering::SeqCst);
+            let _ = tx.send(port);
+
+            let router = Router::new()
+                .route("/health", get(health_handler))
+                .route("/frame", get(frame_handler))
+                .route("/image", get(image_handler))
+                .route("/video", get(video_handler))
+                .fallback(static_handler)
+                .with_state(state);
+
+            let _ = axum::serve(listener, router).await;
+        });
     });
 
+    let port = rx.recv().unwrap_or(0);
     format!("http://127.0.0.1:{}", port)
 }
 
 pub fn get_media_server_url() -> String {
     let port = SERVER_PORT.load(Ordering::SeqCst);
     if port == 0 {
-        start_media_server()
+        String::new()
     } else {
         format!("http://127.0.0.1:{}", port)
     }
 }
 
-fn is_safe_file_path(path_str: &str) -> bool {
-    if path_str.trim().is_empty() {
+fn is_safe_allowed_file(state: &AppState, path_str: &str, allowed_exts: &[&str]) -> bool {
+    if path_str.trim().is_empty() || path_str.contains('\0') {
         return false;
     }
-    // Block Windows SMB / UNC paths to prevent NTLM reflection attacks
     if path_str.starts_with(r"\\") || path_str.starts_with("//") {
         return false;
     }
-    if path_str.contains('\0') {
+    let p = Path::new(path_str);
+    if !p.is_file() {
         return false;
     }
-    Path::new(path_str).is_file()
-}
-
-fn is_allowed_ext(path_str: &str, allowed: &[&str]) -> bool {
-    let ext = Path::new(path_str)
+    let ext = p
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    allowed.contains(&ext.as_str())
+    if !allowed_exts.contains(&ext.as_str()) {
+        return false;
+    }
+    state.is_path_allowed(p)
 }
 
-const ALLOWED_IMAGES: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp", "ico"];
-const ALLOWED_MEDIA: &[&str] = &[
-    "mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "ts", "m4v",
-    "mp3", "wav", "ogg", "m4a", "flac", "aac", "opus"
-];
+async fn health_handler() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        "{\"status\":\"ok\"}",
+    )
+        .into_response()
+}
 
+async fn frame_handler(
+    State(state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(file_path) = params.get("path") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_safe_allowed_file(&state.app, file_path, ALLOWED_MEDIA) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let t_raw = params.get("t").map(String::as_str).unwrap_or("0.5");
+    let t_sec = t_raw.parse::<f64>().unwrap_or(0.5).clamp(0.0, 86_400.0);
+    let t_bucket = format!("{:.2}", t_sec);
+    let cache_key = (file_path.clone(), t_bucket.clone());
+
+    if let Ok(mut cache) = state.frame_cache.lock() {
+        if let Some(bytes) = cache.get(&cache_key) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .header(header::CACHE_CONTROL, "private, max-age=300")
+                .body(Body::from(bytes))
+                .unwrap();
+        }
+    }
+
+    let Ok(_permit) = state.frame_semaphore.clone().acquire_owned().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+
+    let ffmpeg = state.app.config().ffmpeg_exe();
+    let fp = file_path.clone();
+    let ts = t_bucket.clone();
+
+    let result = tokio::task::spawn_blocking(move || {
+        silent_cmd(ffmpeg)
+            .args([
+                "-y",
+                "-ss",
+                &ts,
+                "-i",
+                &fp,
+                "-vframes",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "-q:v",
+                "3",
+                "-",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+    })
+    .await;
+
+    if let Ok(Ok(out)) = result {
+        if out.status.success() && !out.stdout.is_empty() {
+            if let Ok(mut cache) = state.frame_cache.lock() {
+                cache.insert(cache_key, out.stdout.clone());
+            }
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .header(header::CACHE_CONTROL, "private, max-age=300")
+                .body(Body::from(out.stdout))
+                .unwrap();
+        }
+    }
+
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+async fn image_handler(
+    State(state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(file_path) = params.get("path") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_safe_allowed_file(&state.app, file_path, ALLOWED_IMAGES) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let mime = match Path::new(file_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => "image/png",
+    };
+
+    match tokio::fs::read(file_path).await {
+        Ok(data) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CACHE_CONTROL, "private, max-age=3600")
+            .body(Body::from(data))
+            .unwrap(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+fn parse_byte_range(range_header: &str, file_size: u64) -> Option<Result<(u64, u64), ()>> {
+    let range_val = range_header.strip_prefix("bytes=")?;
+    let (start_str, end_str) = range_val.split_once('-')?;
+
+    if file_size == 0 {
+        return Some(Err(()));
+    }
+
+    // Suffix range: bytes=-N
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.trim().parse().ok()?;
+        if suffix == 0 {
+            return Some(Err(()));
+        }
+        let start = file_size.saturating_sub(suffix);
+        return Some(Ok((start, file_size - 1)));
+    }
+
+    let start: u64 = start_str.trim().parse().ok()?;
+    if start >= file_size {
+        return Some(Err(()));
+    }
+
+    let end: u64 = if end_str.trim().is_empty() {
+        file_size - 1
+    } else {
+        end_str.trim().parse().ok()?
+    };
+
+    if end < start {
+        return Some(Err(()));
+    }
+
+    let clamped_end = end.min(start + MAX_RANGE_SLICE - 1).min(file_size - 1);
+    Some(Ok((start, clamped_end)))
+}
+
+async fn video_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(file_path) = params.get("path") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_safe_allowed_file(&state.app, file_path, ALLOWED_MEDIA) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let file_size = match std::fs::metadata(file_path) {
+        Ok(m) => m.len(),
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+
+    let mime = match Path::new(file_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        _ => "video/mp4",
+    };
+
+    if let Some(range_str) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        match parse_byte_range(range_str, file_size) {
+            Some(Err(())) => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{}", file_size))
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            Some(Ok((start, end))) => {
+                let fp = file_path.clone();
+                let length = (end - start + 1) as usize;
+                let buf = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+                    let mut f = File::open(&fp)?;
+                    f.seek(SeekFrom::Start(start))?;
+                    let mut buf = Vec::with_capacity(length);
+                    f.take(length as u64).read_to_end(&mut buf)?;
+                    Ok(buf)
+                })
+                .await;
+
+                if let Ok(Ok(data)) = buf {
+                    if !data.is_empty() {
+                        let actual_len = data.len() as u64;
+                        let actual_end = start + actual_len - 1;
+                        return Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(header::CONTENT_TYPE, mime)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(
+                                header::CONTENT_RANGE,
+                                format!("bytes {}-{}/{}", start, actual_end, file_size),
+                            )
+                            .header(header::CONTENT_LENGTH, actual_len.to_string())
+                            .body(Body::from(data))
+                            .unwrap();
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    match tokio::fs::read(file_path).await {
+        Ok(data) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, data.len().to_string())
+            .body(Body::from(data))
+            .unwrap(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[cfg(debug_assertions)]
 fn get_frontend_dist_dir() -> Option<PathBuf> {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(parent) = exe_path.parent() {
@@ -107,291 +424,68 @@ fn get_frontend_dist_dir() -> Option<PathBuf> {
     None
 }
 
-fn handle_request(request: tiny_http::Request) -> Result<(), ()> {
-    let url_raw = request.url();
-    let (path, query) = match url_raw.split_once('?') {
-        Some((p, q)) => (p, q),
-        None => (url_raw, ""),
+async fn static_handler(uri: Uri) -> Response {
+    let raw_rel = uri.path().trim_start_matches('/');
+    let rel_path = if raw_rel.is_empty() {
+        "index.html"
+    } else {
+        raw_rel
     };
 
-    let params: Vec<(String, String)> = query
-        .split('&')
-        .filter_map(|pair| {
-            let mut parts = pair.splitn(2, '=');
-            let k = parts.next()?;
-            let v = parts.next().unwrap_or("");
-            let dec_k = percent_decode_str(k).decode_utf8_lossy().to_string();
-            let dec_v = percent_decode_str(v).decode_utf8_lossy().to_string();
-            Some((dec_k, dec_v))
-        })
-        .collect();
-
-    let get_param = |name: &str| -> Option<String> {
-        params.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
-    };
-
-    if request.method().as_str() == "OPTIONS" {
-        let resp = Response::empty(200)
-            .with_header(header("Access-Control-Allow-Origin", "*"))
-            .with_header(header("Access-Control-Allow-Methods", "GET, OPTIONS"))
-            .with_header(header("Access-Control-Allow-Headers", "*"));
-        let _ = request.respond(resp);
-        return Ok(());
-    }
-
-    if path == "/health" {
-        let resp = Response::from_string("{\"status\":\"ok\"}")
-            .with_header(header("Content-Type", "application/json"));
-        let _ = request.respond(resp);
-        return Ok(());
-    }
-
-    if path == "/frame" {
-        let file_path = match get_param("path") {
-            Some(p) if is_safe_file_path(&p) && is_allowed_ext(&p, ALLOWED_MEDIA) => p,
-            _ => {
-                let _ = request.respond(Response::empty(404));
-                return Ok(());
-            }
-        };
-
-        let t_val = get_param("t").unwrap_or_else(|| "0.5".to_string());
-        let cfg = AppConfig::load();
-        let ffmpeg = cfg.ffmpeg_exe();
-
-        let mut cmd = Command::new(ffmpeg);
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.args([
-            "-y",
-            "-ss", &t_val,
-            "-i", &file_path,
-            "-vframes", "1",
-            "-f", "image2pipe",
-            "-vcodec", "mjpeg",
-            "-q:v", "3",
-            "-",
-        ]);
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::null());
-
-        if let Ok(out) = cmd.output() {
-            if out.status.success() && !out.stdout.is_empty() {
-                let resp = Response::from_data(out.stdout)
-                    .with_header(header("Access-Control-Allow-Origin", "*"))
-                    .with_header(header("Content-Type", "image/jpeg"))
-                    .with_header(header("Cache-Control", "public, max-age=300"));
-                let _ = request.respond(resp);
-                return Ok(());
-            }
-        }
-        let _ = request.respond(Response::empty(500));
-        return Ok(());
-    }
-
-    if path == "/image" {
-        let file_path = match get_param("path") {
-            Some(p) if is_safe_file_path(&p) && is_allowed_ext(&p, ALLOWED_IMAGES) => p,
-            _ => {
-                let _ = request.respond(Response::empty(404));
-                return Ok(());
-            }
-        };
-
-        let ext = Path::new(&file_path)
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-
-        let mime = match ext.as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "webp" => "image/webp",
-            "gif" => "image/gif",
-            "svg" => "image/svg+xml",
-            _ => "image/png",
-        };
-
-        if let Ok(data) = std::fs::read(&file_path) {
-            let resp = Response::from_data(data)
-                .with_header(header("Access-Control-Allow-Origin", "*"))
-                .with_header(header("Content-Type", mime))
-                .with_header(header("Cache-Control", "private, max-age=3600"));
-            let _ = request.respond(resp);
-            return Ok(());
-        }
-        let _ = request.respond(Response::empty(500));
-        return Ok(());
-    }
-
-    if path == "/video" {
-        let file_path = match get_param("path") {
-            Some(p) if is_safe_file_path(&p) && is_allowed_ext(&p, ALLOWED_MEDIA) => p,
-            _ => {
-                let _ = request.respond(Response::empty(404));
-                return Ok(());
-            }
-        };
-
-        let file_size = match std::fs::metadata(&file_path) {
-            Ok(m) => m.len(),
-            Err(_) => {
-                let _ = request.respond(Response::empty(404));
-                return Ok(());
-            }
-        };
-
-        let ext = Path::new(&file_path)
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-
-        let mime = match ext.as_str() {
-            "webm" => "video/webm",
-            "mkv" => "video/x-matroska",
-            "mov" => "video/quicktime",
-            "avi" => "video/x-msvideo",
-            "mp3" => "audio/mpeg",
-            "wav" => "audio/wav",
-            "ogg" => "audio/ogg",
-            _ => "video/mp4",
-        };
-
-        let range_header = request
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("Range"))
-            .map(|h| h.value.as_str().to_string());
-
-        if let Some(ref range_str) = range_header {
-            if let Some(range_val) = range_str.strip_prefix("bytes=") {
-                let mut parts = range_val.splitn(2, '-');
-                let start: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                if start >= file_size {
-                    let resp = Response::empty(StatusCode(416))
-                        .with_header(header("Access-Control-Allow-Origin", "*"))
-                        .with_header(header("Content-Range", &format!("bytes */{}", file_size)));
-                    let _ = request.respond(resp);
-                    return Ok(());
-                }
-
-                let end: u64 = parts
-                    .next()
-                    .and_then(|s| if s.is_empty() { None } else { s.parse().ok() })
-                    .unwrap_or(file_size.saturating_sub(1));
-                let max_slice: u64 = 2 * 1024 * 1024; // 2 MB max per HTTP range slice
-                let end = end.min(start + max_slice - 1).min(file_size.saturating_sub(1));
-
-                if start <= end && start < file_size {
-                    let length = end - start + 1;
-                    if let Ok(mut f) = File::open(&file_path) {
-                        if f.seek(SeekFrom::Start(start)).is_ok() {
-                            let mut buf = Vec::with_capacity(length as usize);
-                            if f.by_ref().take(length).read_to_end(&mut buf).is_ok() && !buf.is_empty() {
-                                let actual_len = buf.len() as u64;
-                                let actual_end = start + actual_len - 1;
-                                let content_range = format!("bytes {}-{}/{}", start, actual_end, file_size);
-                                let resp = Response::new(
-                                    StatusCode(206),
-                                    vec![
-                                        header("Access-Control-Allow-Origin", "*"),
-                                        header("Content-Type", mime),
-                                        header("Accept-Ranges", "bytes"),
-                                        header("Content-Range", &content_range),
-                                        header("Content-Length", &actual_len.to_string()),
-                                    ],
-                                    &buf[..],
-                                    Some(buf.len()),
-                                    None,
-                                );
-                                let _ = request.respond(resp);
-                                return Ok(());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Full file response
-        if let Ok(f) = File::open(&file_path) {
-            let resp = Response::new(
-                StatusCode(200),
-                vec![
-                    header("Access-Control-Allow-Origin", "*"),
-                    header("Content-Type", mime),
-                    header("Accept-Ranges", "bytes"),
-                    header("Content-Length", &file_size.to_string()),
-                ],
-                f,
-                Some(file_size as usize),
-                None,
-            );
-            let _ = request.respond(resp);
-            return Ok(());
-        }
-
-        let _ = request.respond(Response::empty(500));
-        return Ok(());
-    }
-
-    // Static Assets serving from frontend/dist (disk override or embedded bundle)
-    let raw_rel = path.trim_start_matches('/');
-    let rel_path = if raw_rel.is_empty() { "index.html" } else { raw_rel };
-
-    // 1. Check local disk for development, protected against Path Traversal
+    // Only allow disk override in debug builds so release binaries always serve verified embedded assets
+    #[cfg(debug_assertions)]
     if let Some(dist_dir) = get_frontend_dist_dir() {
         let candidate = dist_dir.join(rel_path);
         if let Ok(canonical) = candidate.canonicalize() {
             if canonical.starts_with(&dist_dir) && canonical.is_file() {
                 if let Ok(data) = std::fs::read(&canonical) {
-                    let mime = get_mime_type(rel_path);
-                    let resp = Response::from_data(data)
-                        .with_header(header("Content-Type", mime));
-                    let _ = request.respond(resp);
-                    return Ok(());
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, get_mime_type(rel_path))
+                        .body(Body::from(data))
+                        .unwrap();
                 }
             }
         }
-        // If file not found on disk, but path is a SPA client-side route, fallback to disk index.html
         if !rel_path.contains('.') {
             let disk_index = dist_dir.join("index.html");
             if disk_index.is_file() {
                 if let Ok(data) = std::fs::read(&disk_index) {
-                    let resp = Response::from_data(data)
-                        .with_header(header("Content-Type", "text/html; charset=utf-8"));
-                    let _ = request.respond(resp);
-                    return Ok(());
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                        .body(Body::from(data))
+                        .unwrap();
                 }
             }
         }
     }
 
-    // 2. Check embedded assets
     if let Some(file) = Asset::get(rel_path) {
-        let mime = get_mime_type(rel_path);
-        let resp = Response::from_data(file.data)
-            .with_header(header("Content-Type", mime));
-        let _ = request.respond(resp);
-        return Ok(());
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, get_mime_type(rel_path))
+            .body(Body::from(file.data.into_owned()))
+            .unwrap();
     }
 
-    // 3. Fallback to index.html for SPA client-side routing
     if let Some(file) = Asset::get("index.html") {
-        let resp = Response::from_data(file.data)
-            .with_header(header("Content-Type", "text/html; charset=utf-8"));
-        let _ = request.respond(resp);
-        return Ok(());
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .body(Body::from(file.data.into_owned()))
+            .unwrap();
     }
 
-    let _ = request.respond(Response::empty(404));
-    Ok(())
+    StatusCode::NOT_FOUND.into_response()
 }
 
 fn get_mime_type(file_path: &str) -> &'static str {
-    let p = Path::new(file_path);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = Path::new(file_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     match ext.as_str() {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "application/javascript; charset=utf-8",
@@ -411,44 +505,54 @@ fn get_mime_type(file_path: &str) -> &'static str {
     }
 }
 
-fn header(name: &str, val: &str) -> Header {
-    let clean_val = val.replace(['\r', '\n'], "");
-    Header::from_bytes(name.as_bytes(), clean_val.as_bytes())
-        .unwrap_or_else(|_| Header::from_bytes(b"X-Safe", b"Safe").unwrap())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_header_sanitization_newlines() {
-        let h = header("Content-Type", "video/mp4\r\nInjected: malicious");
-        let val_str = h.value.as_str();
-        assert!(!val_str.contains('\r'));
-        assert!(!val_str.contains('\n'));
-        assert!(val_str.contains("video/mp4"));
-    }
-
-    #[test]
-    fn test_header_normal() {
-        let h = header("Content-Type", "application/json");
-        assert_eq!(h.value.as_str(), "application/json");
-    }
-
-    #[test]
     fn test_mime_types() {
         assert_eq!(get_mime_type("index.html"), "text/html; charset=utf-8");
-        assert_eq!(get_mime_type("assets/app.js"), "application/javascript; charset=utf-8");
+        assert_eq!(
+            get_mime_type("assets/app.js"),
+            "application/javascript; charset=utf-8"
+        );
         assert_eq!(get_mime_type("assets/style.css"), "text/css; charset=utf-8");
         assert_eq!(get_mime_type("logo.svg"), "image/svg+xml");
     }
 
     #[test]
+    fn test_parse_byte_range() {
+        assert_eq!(parse_byte_range("bytes=0-99", 1000), Some(Ok((0, 99))));
+        assert_eq!(parse_byte_range("bytes=-100", 1000), Some(Ok((900, 999))));
+        assert_eq!(parse_byte_range("bytes=2000-", 1000), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=500-100", 1000), Some(Err(())));
+    }
+
+    #[test]
+    fn test_frame_cache_eviction() {
+        let mut cache = FrameCache::new();
+        for i in 0..(MAX_FRAME_CACHE_ENTRIES + 5) {
+            cache.insert((format!("f{}.mp4", i), "0.50".to_string()), vec![i as u8]);
+        }
+        assert_eq!(cache.order.len(), MAX_FRAME_CACHE_ENTRIES);
+        assert!(cache
+            .get(&("f0.mp4".to_string(), "0.50".to_string()))
+            .is_none());
+        assert!(cache
+            .get(&("f68.mp4".to_string(), "0.50".to_string()))
+            .is_some());
+    }
+
+    #[test]
     fn test_asset_embedded() {
         let files: Vec<String> = Asset::iter().map(|f| f.to_string()).collect();
-        println!("Embedded assets: {:?}", files);
-        assert!(Asset::get("index.html").is_some(), "index.html must be embedded");
-        assert!(files.iter().any(|f| f.starts_with("assets/index")), "assets must be embedded");
+        assert!(
+            Asset::get("index.html").is_some(),
+            "index.html must be embedded"
+        );
+        assert!(
+            files.iter().any(|f| f.starts_with("assets/index")),
+            "assets must be embedded"
+        );
     }
 }

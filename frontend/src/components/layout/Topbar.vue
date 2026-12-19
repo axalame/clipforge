@@ -121,7 +121,7 @@ const handleLangSelect = (key: string) => {
 };
 
 const handlePickFiles = async () => {
-  const files = await apiClient.pickFiles();
+  const files = await apiClient.selectFiles();
   if (files && files.length > 0) {
     await queueStore.addFiles(files);
   }
@@ -129,7 +129,7 @@ const handlePickFiles = async () => {
 
 const handleOpenResult = () => {
   if (taskStore.latestOutput) {
-    apiClient.openPath(taskStore.latestOutput);
+    apiClient.openInExplorer(taskStore.latestOutput);
   }
 };
 </script>

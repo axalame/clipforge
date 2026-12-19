@@ -1,5 +1,5 @@
-import { createI18n } from "vue-i18n";
 import type { LocaleMessageValue } from "vue-i18n";
+import { createI18n } from "vue-i18n";
 
 export interface LocaleEntry {
   code: string;
@@ -28,33 +28,31 @@ const localeMap = new Map(localeEntries.map((entry) => [entry.code, entry]));
 
 const localeModules = import.meta.glob<{ default: Record<string, LocaleMessageValue> }>(
   "./*/*.json",
-  { eager: true }
+  { eager: true },
 );
 
 const loadLocaleMessages = (): Record<string, Record<string, LocaleMessageValue>> => {
   const aggregated: Record<string, Record<string, LocaleMessageValue>> = {};
 
   for (const moduleFilePath in localeModules) {
-    const matched = moduleFilePath.match(/\.\/([^/]+)\/([^/]+)\.json$/);
+    const matched = moduleFilePath.match(/\.\/([^/]+)\/[^/]+\.json$/);
     if (!matched) continue;
 
-    const [, localeCode, moduleName] = matched;
+    const [, localeCode] = matched;
     if (!aggregated[localeCode]) {
       aggregated[localeCode] = {};
     }
 
     const content = localeModules[moduleFilePath].default;
-    // Flatten keys directly so t('btn_trim_file') works
+    // Flatten keys directly so t('btn_trim_file') works without duplicating messages under namespaces
     Object.assign(aggregated[localeCode], content);
-    // Also attach under namespace so t('trim.btn_trim_file') works
-    aggregated[localeCode][moduleName] = content;
   }
 
   return aggregated;
 };
 
 const getSystemLocale = (): string => {
-  const systemLang = (typeof navigator !== "undefined" && (navigator.language || (navigator as any).userLanguage)) || "";
+  const systemLang = (typeof navigator !== "undefined" && navigator.language) || "";
   const matched = localeEntries.find((entry) => entry.match(systemLang));
   return matched ? matched.code : "ru-RU";
 };
@@ -64,7 +62,7 @@ const getSavedLocale = (): string | null => {
     const saved = localStorage.getItem("setting");
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (parsed && parsed.locale) return parsed.locale;
+      if (parsed?.locale) return parsed.locale;
     }
     const legacy = localStorage.getItem("studio_lang");
     if (legacy === "en") return "en-US";
@@ -93,13 +91,13 @@ export const i18n = createI18n({
 
 export const setI18nLocale = (nextLocale: string): void => {
   const resolved = resolveLocale(nextLocale);
-  (i18n.global.locale as any).value = resolved;
+  i18n.global.locale.value = resolved;
   if (typeof document !== "undefined") {
     document.documentElement.lang = resolved;
     document.documentElement.dir = "ltr";
   }
   try {
-    let settingObj: Record<string, any> = {};
+    let settingObj: Record<string, unknown> = {};
     const existing = localStorage.getItem("setting");
     if (existing) settingObj = JSON.parse(existing) || {};
     settingObj.locale = resolved;

@@ -163,13 +163,13 @@
       <div class="tool-card-top">
         <div class="tool-title-wrap">
           <span class="tool-name">yt-dlp</span>
-          <span class="status-pill" :class="config.tools?.ytdlp?.ok ? 'pill-success' : 'pill-danger'">
-            {{ config.tools?.ytdlp?.ok ? t('installed') : t('not_found') }}
+          <span class="status-pill" :class="configStore.toolStatuses.ytdlp?.ok ? 'pill-success' : 'pill-danger'">
+            {{ configStore.toolStatuses.ytdlp?.ok ? t('installed') : t('not_found') }}
           </span>
         </div>
         <div class="tool-top-actions">
           <n-select v-model:value="ytdlpSource" :options="sourceOptions" size="small" style="width: 150px;" />
-          <n-button v-if="!config.tools?.ytdlp?.ok" size="small" type="primary" @click="downloadTool('ytdlp')" :loading="configStore.toolStatuses.ytdlp.downloading">
+          <n-button v-if="!configStore.toolStatuses.ytdlp?.ok" size="small" type="primary" @click="downloadTool('ytdlp')" :loading="configStore.toolStatuses.ytdlp.downloading">
             📥 {{ t('download_btn', 'Скачать') }}
           </n-button>
           <n-button v-else size="small" secondary @click="checkYtdlpUpdate" :loading="isCheckingUpdate">
@@ -188,21 +188,21 @@
       <div class="tool-meta-grid">
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('update_channel') }}</span>
-          <n-select v-model:value="config.ytdlp_channel" :options="ytdlpChannelOptions" size="small" style="width: 130px;" @update:value="saveConfig" />
+          <n-select v-model:value="configStore.config.ytdlp_channel" :options="ytdlpChannelOptions" size="small" style="width: 130px;" @update:value="saveConfig" />
         </div>
 
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('version') }}</span>
-          <span class="meta-value">{{ config.tools?.ytdlp?.version || t('not_detected') }}</span>
-          <n-button text size="tiny" @click="copyToClipboard(config.tools?.ytdlp?.version)" class="copy-btn" :title="t('copy_version')">
+          <span class="meta-value">{{ configStore.toolStatuses.ytdlp?.version || t('not_detected') }}</span>
+          <n-button text size="tiny" @click="copyToClipboard(configStore.toolStatuses.ytdlp?.version)" class="copy-btn" :title="t('copy_version')">
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </n-button>
         </div>
 
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('path') }}</span>
-          <span class="meta-value path-mono">{{ config.tools?.ytdlp?.path || config.ytdlp_path || 'yt-dlp' }}</span>
-          <n-button text size="tiny" @click="copyToClipboard(config.tools?.ytdlp?.path || config.ytdlp_path)" class="copy-btn" :title="t('copy_path')">
+          <span class="meta-value path-mono">{{ configStore.toolStatuses.ytdlp?.path || configStore.config.ytdlp_path || 'yt-dlp' }}</span>
+          <n-button text size="tiny" @click="copyToClipboard(configStore.toolStatuses.ytdlp?.path || configStore.config.ytdlp_path)" class="copy-btn" :title="t('copy_path')">
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </n-button>
         </div>
@@ -232,13 +232,13 @@
       <div class="tool-card-top">
         <div class="tool-title-wrap">
           <span class="tool-name">{{ t('deno_title') }}</span>
-          <span class="status-pill" :class="config.tools?.deno?.ok ? 'pill-success' : 'pill-danger'">
-            {{ config.tools?.deno?.ok ? t('installed') : t('not_found') }}
+          <span class="status-pill" :class="configStore.toolStatuses.deno?.ok ? 'pill-success' : 'pill-danger'">
+            {{ configStore.toolStatuses.deno?.ok ? t('installed') : t('not_found') }}
           </span>
         </div>
         <div class="tool-top-actions">
           <n-select v-model:value="denoSource" :options="sourceOptions" size="small" style="width: 150px;" />
-          <n-button v-if="!config.tools?.deno?.ok" size="small" type="primary" @click="downloadTool('deno')" :loading="configStore.toolStatuses.deno.downloading">
+          <n-button v-if="!configStore.toolStatuses.deno?.ok" size="small" type="primary" @click="downloadTool('deno')" :loading="configStore.toolStatuses.deno.downloading">
             📥 {{ t('download_btn', 'Скачать') }}
           </n-button>
           <n-button v-else size="small" secondary @click="checkDenoUpdate" :loading="isCheckingDenoUpdate">
@@ -257,16 +257,16 @@
       <div class="tool-meta-grid">
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('version') }}</span>
-          <span class="meta-value">{{ config.tools?.deno?.version || t('not_detected') }}</span>
-          <n-button text size="tiny" @click="copyToClipboard(config.tools?.deno?.version)" class="copy-btn" :title="t('copy_version')">
+          <span class="meta-value">{{ configStore.toolStatuses.deno?.version || t('not_detected') }}</span>
+          <n-button text size="tiny" @click="copyToClipboard(configStore.toolStatuses.deno?.version)" class="copy-btn" :title="t('copy_version')">
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </n-button>
         </div>
 
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('path') }}</span>
-          <span class="meta-value path-mono">{{ config.tools?.deno?.path || config.deno_path || 'deno' }}</span>
-          <n-button text size="tiny" @click="copyToClipboard(config.tools?.deno?.path || config.deno_path)" class="copy-btn" :title="t('copy_path')">
+          <span class="meta-value path-mono">{{ configStore.toolStatuses.deno?.path || configStore.config.deno_path || 'deno' }}</span>
+          <n-button text size="tiny" @click="copyToClipboard(configStore.toolStatuses.deno?.path || configStore.config.deno_path)" class="copy-btn" :title="t('copy_path')">
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </n-button>
         </div>
@@ -296,13 +296,13 @@
       <div class="tool-card-top">
         <div class="tool-title-wrap">
           <span class="tool-name">FFmpeg + FFprobe</span>
-          <span class="status-pill" :class="config.tools?.ffmpeg?.ok ? 'pill-success' : 'pill-danger'">
-            {{ config.tools?.ffmpeg?.ok ? t('installed') : t('not_found') }}
+          <span class="status-pill" :class="configStore.toolStatuses.ffmpeg?.ok ? 'pill-success' : 'pill-danger'">
+            {{ configStore.toolStatuses.ffmpeg?.ok ? t('installed') : t('not_found') }}
           </span>
         </div>
         <div class="tool-top-actions">
           <n-select v-model:value="ffmpegSource" :options="sourceOptions" size="small" style="width: 150px;" />
-          <n-button v-if="!config.tools?.ffmpeg?.ok" size="small" type="primary" @click="downloadTool('ffmpeg')" :loading="configStore.toolStatuses.ffmpeg.downloading">
+          <n-button v-if="!configStore.toolStatuses.ffmpeg?.ok" size="small" type="primary" @click="downloadTool('ffmpeg')" :loading="configStore.toolStatuses.ffmpeg.downloading">
             📥 {{ t('download_btn', 'Скачать') }}
           </n-button>
           <n-button v-else size="small" secondary @click="checkFfmpegUpdate" :loading="isCheckingFfmpegUpdate">
@@ -321,16 +321,16 @@
       <div class="tool-meta-grid">
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('version') }}</span>
-          <span class="meta-value">{{ config.tools?.ffmpeg?.version || t('not_detected') }}</span>
-          <n-button text size="tiny" @click="copyToClipboard(config.tools?.ffmpeg?.version)" class="copy-btn" :title="t('copy_version')">
+          <span class="meta-value">{{ configStore.toolStatuses.ffmpeg?.version || t('not_detected') }}</span>
+          <n-button text size="tiny" @click="copyToClipboard(configStore.toolStatuses.ffmpeg?.version)" class="copy-btn" :title="t('copy_version')">
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </n-button>
         </div>
 
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('path') }}</span>
-          <span class="meta-value path-mono">{{ config.tools?.ffmpeg?.path || config.ffmpeg_dir || 'ffmpeg' }}</span>
-          <n-button text size="tiny" @click="copyToClipboard(config.tools?.ffmpeg?.path || config.ffmpeg_dir)" class="copy-btn" :title="t('copy_path')">
+          <span class="meta-value path-mono">{{ configStore.toolStatuses.ffmpeg?.path || configStore.config.ffmpeg_dir || 'ffmpeg' }}</span>
+          <n-button text size="tiny" @click="copyToClipboard(configStore.toolStatuses.ffmpeg?.path || configStore.config.ffmpeg_dir)" class="copy-btn" :title="t('copy_path')">
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </n-button>
         </div>
@@ -360,8 +360,8 @@
       <div class="tool-card-top">
         <div class="tool-title-wrap">
           <span class="tool-name">{{ t('cookies_title') }}</span>
-          <span class="status-pill" :class="config.tools?.cookie?.ok ? 'pill-success' : 'pill-warning'">
-            {{ config.tools?.cookie?.ok ? t('cookies_connected') : t('not_specified') }}
+          <span class="status-pill" :class="configStore.cookieOk ? 'pill-success' : 'pill-warning'">
+            {{ configStore.cookieOk ? t('cookies_connected') : t('not_specified') }}
           </span>
         </div>
         <div class="tool-top-actions">
@@ -378,8 +378,8 @@
       <div class="tool-meta-grid">
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('path') }}</span>
-          <span class="meta-value path-mono">{{ config.cookie_file || t('no_file_selected') }}</span>
-          <n-button v-if="config.cookie_file" text size="tiny" @click="copyToClipboard(config.cookie_file)" class="copy-btn" :title="t('copy_path')">
+          <span class="meta-value path-mono">{{ configStore.config.cookie_file || t('no_file_selected') }}</span>
+          <n-button v-if="configStore.config.cookie_file" text size="tiny" @click="copyToClipboard(configStore.config.cookie_file)" class="copy-btn" :title="t('copy_path')">
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </n-button>
         </div>
@@ -410,8 +410,8 @@
       <div class="tool-meta-grid">
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('path') }}</span>
-          <span class="meta-value path-mono">{{ config.output_dir || 'downloads' }}</span>
-          <n-button text size="tiny" @click="copyToClipboard(config.output_dir)" class="copy-btn" :title="t('copy_path')">
+          <span class="meta-value path-mono">{{ configStore.config.output_dir || 'downloads' }}</span>
+          <n-button text size="tiny" @click="copyToClipboard(configStore.config.output_dir)" class="copy-btn" :title="t('copy_path')">
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </n-button>
         </div>
@@ -444,7 +444,7 @@
       <div class="tool-meta-grid">
         <div class="tool-meta-row">
           <span class="meta-label">{{ t('current_version', 'Текущая версия') }}</span>
-          <span class="meta-value">v{{ appUpdateInfo?.current_version || config.app_version || '0.3.3' }}</span>
+          <span class="meta-value">v{{ appUpdateInfo?.current_version || configStore.appVersion || '0.5.0' }}</span>
         </div>
         <div v-if="appUpdateInfo?.latest_version" class="tool-meta-row">
           <span class="meta-label">{{ t('latest_version', 'Последняя версия') }}</span>
@@ -490,23 +490,6 @@ const ytdlpSource = ref("custom");
 const denoSource = ref("builtin");
 const ffmpegSource = ref("builtin");
 
-const config = ref<any>({
-  app_version: "0.3.3",
-  ffmpeg_dir: "ffmpeg",
-  ytdlp_path: "yt-dlp",
-  deno_path: "deno",
-  ytdlp_channel: "stable",
-  output_dir: "downloads",
-  cookie_source: "none",
-  cookie_file: "",
-  tools: {
-    ytdlp: { ok: false, version: "", path: "" },
-    deno: { ok: false, version: "", path: "" },
-    ffmpeg: { ok: false, version: "", path: "" },
-    cookie: { ok: false },
-  },
-});
-
 const sourceOptions = computed(() => [
   { label: t("source_builtin"), value: "builtin" },
   { label: t("source_path"), value: "path" },
@@ -539,14 +522,19 @@ const detectSource = (pathVal?: string, fallbackName?: string): "builtin" | "pat
 const loadConfig = async () => {
   isRefreshingConfig.value = true;
   try {
-    const data: any = await apiClient.getConfig();
-    if (data) {
-      config.value = { ...config.value, ...data };
-      ytdlpSource.value = detectSource(data.tools?.ytdlp?.path || data.ytdlp_path, "yt-dlp");
-      denoSource.value = detectSource(data.tools?.deno?.path || data.deno_path, "deno");
-      ffmpegSource.value = detectSource(data.tools?.ffmpeg?.path || data.ffmpeg_dir, "ffmpeg");
-    }
     await configStore.fetchConfig();
+    ytdlpSource.value = detectSource(
+      configStore.toolStatuses.ytdlp.path || configStore.config.ytdlp_path,
+      "yt-dlp"
+    );
+    denoSource.value = detectSource(
+      configStore.toolStatuses.deno.path || configStore.config.deno_path,
+      "deno"
+    );
+    ffmpegSource.value = detectSource(
+      configStore.toolStatuses.ffmpeg.path || configStore.config.ffmpeg_dir,
+      "ffmpeg"
+    );
   } catch (e) {
     console.error(e);
   } finally {
@@ -556,19 +544,7 @@ const loadConfig = async () => {
 
 const saveConfig = async () => {
   try {
-    const res = await apiClient.saveConfig({
-      ffmpeg_dir: config.value.ffmpeg_dir,
-      ytdlp_path: config.value.ytdlp_path,
-      deno_path: config.value.deno_path,
-      ytdlp_channel: config.value.ytdlp_channel || "stable",
-      output_dir: config.value.output_dir,
-      cookie_source: config.value.cookie_source,
-      cookie_file: config.value.cookie_file,
-    });
-    if (res) {
-      config.value = res;
-    }
-    await configStore.fetchConfig();
+    await configStore.saveConfig();
     message.success(t("msg_settings_saved"));
   } catch (e) {
     message.error(String(e));
@@ -578,7 +554,7 @@ const saveConfig = async () => {
 const downloadTool = async (name: "ytdlp" | "deno" | "ffmpeg") => {
   const loadingMsg = message.loading(t("msg_downloading_component", "Загрузка и установка компонента..."), { duration: 0 });
   try {
-    const res: any = await configStore.downloadComponent(name);
+    const res = await configStore.downloadComponent(name);
     loadingMsg.destroy();
     if (res && res.ok) {
       message.success(res.msg || t("msg_download_success", "Компонент успешно установлен!"));
@@ -586,7 +562,7 @@ const downloadTool = async (name: "ytdlp" | "deno" | "ffmpeg") => {
       message.error(res?.msg || t("msg_download_error", "Ошибка загрузки компонента"));
     }
     await loadConfig();
-  } catch (e: any) {
+  } catch (e: unknown) {
     loadingMsg.destroy();
     message.error(String(e));
   }
@@ -595,7 +571,7 @@ const downloadTool = async (name: "ytdlp" | "deno" | "ffmpeg") => {
 const downloadAllTools = async () => {
   const loadingMsg = message.loading(t("msg_downloading_all", "Загрузка всех необходимых компонентов..."), { duration: 0 });
   try {
-    const res: any = await configStore.downloadComponent("all");
+    const res = await configStore.downloadComponent("all");
     loadingMsg.destroy();
     if (res && res.ok) {
       message.success(t("msg_download_all_success", "Все компоненты (yt-dlp, Deno, FFmpeg) успешно установлены!"));
@@ -603,7 +579,7 @@ const downloadAllTools = async () => {
       message.warning(t("msg_download_all_partial", "Установка завершена. Проверьте статус компонентов."));
     }
     await loadConfig();
-  } catch (e: any) {
+  } catch (e: unknown) {
     loadingMsg.destroy();
     message.error(String(e));
   }
@@ -620,7 +596,7 @@ const checkYtdlpUpdate = async () => {
       message.error(res.msg || t("msg_check_finished"));
     }
     await loadConfig();
-  } catch (e: any) {
+  } catch (e: unknown) {
     message.error(t("msg_update_error") + e);
   } finally {
     isCheckingUpdate.value = false;
@@ -638,7 +614,7 @@ const checkDenoUpdate = async () => {
       message.error(res.msg || t("msg_deno_finished"));
     }
     await loadConfig();
-  } catch (e: any) {
+  } catch (e: unknown) {
     message.error(t("msg_deno_error") + e);
   } finally {
     isCheckingDenoUpdate.value = false;
@@ -656,7 +632,7 @@ const checkFfmpegUpdate = async () => {
       message.error(res.msg || t("msg_ffmpeg_finished"));
     }
     await loadConfig();
-  } catch (e: any) {
+  } catch (e: unknown) {
     message.error(t("msg_ffmpeg_error") + e);
   } finally {
     isCheckingFfmpegUpdate.value = false;
@@ -671,17 +647,17 @@ const checkAppUpdate = async (silentParam?: boolean | Event) => {
     if (res && res.ok) {
       if (!silent) {
         if (res.has_update) {
-          message.info(res.msg);
+          message.info(res.msg || t("update_available"));
         } else {
-          message.success(res.msg);
+          message.success(res.msg || t("up_to_date"));
         }
       }
     } else if (!silent) {
-      message.error(res?.msg || "Ошибка проверки обновлений");
+      message.error(res?.msg || t("msg_app_update_error"));
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     if (!silent) {
-      message.error("Сбой сети: " + (e.message || e));
+      message.error(t("msg_network_error") + (e instanceof Error ? e.message : String(e)));
     }
   } finally {
     isCheckingAppUpdate.value = false;
@@ -690,21 +666,24 @@ const checkAppUpdate = async (silentParam?: boolean | Event) => {
 
 const installAppUpdate = async () => {
   if (!configStore.appUpdateInfo?.download_url) {
-    message.warning("Ссылка на скачивание не найдена");
+    message.warning(t("msg_update_url_missing"));
     return;
   }
   isInstallingAppUpdate.value = true;
-  message.loading("Скачивание установщика... Пожалуйста, подождите.", { duration: 15000 });
+  message.loading(t("msg_update_downloading"), { duration: 15000 });
   try {
-    const res = await apiClient.installAppUpdate(configStore.appUpdateInfo.download_url);
+    const res = await apiClient.installAppUpdate(
+      configStore.appUpdateInfo.download_url,
+      configStore.appUpdateInfo.sha256
+    );
     if (res && res.ok) {
-      message.success(res.msg);
+      message.success(res.msg || t("msg_download_success"));
     } else {
-      message.error(res?.msg || "Ошибка установки обновления");
+      message.error(res?.msg || t("msg_update_install_error"));
       isInstallingAppUpdate.value = false;
     }
-  } catch (e: any) {
-    message.error("Ошибка при обновлении: " + (e.message || e));
+  } catch (e: unknown) {
+    message.error(t("msg_update_failed") + (e instanceof Error ? e.message : String(e)));
     isInstallingAppUpdate.value = false;
   }
 };
@@ -722,7 +701,7 @@ const copyToClipboard = async (text: string) => {
 const pickYtdlp = async () => {
   const f = await apiClient.selectFiles();
   if (f && f.length > 0) {
-    config.value.ytdlp_path = f[0];
+    configStore.config.ytdlp_path = f[0];
     await saveConfig();
   }
 };
@@ -730,7 +709,7 @@ const pickYtdlp = async () => {
 const pickDeno = async () => {
   const f = await apiClient.selectFiles();
   if (f && f.length > 0) {
-    config.value.deno_path = f[0];
+    configStore.config.deno_path = f[0];
     await saveConfig();
   }
 };
@@ -738,7 +717,7 @@ const pickDeno = async () => {
 const pickFfmpegDir = async () => {
   const d = await apiClient.selectFolder();
   if (d) {
-    config.value.ffmpeg_dir = d;
+    configStore.config.ffmpeg_dir = d;
     await saveConfig();
   }
 };
@@ -746,8 +725,8 @@ const pickFfmpegDir = async () => {
 const pickCookie = async () => {
   const f = await apiClient.selectCookiesFile();
   if (f) {
-    config.value.cookie_file = f;
-    config.value.cookie_source = "file";
+    configStore.config.cookie_file = f;
+    configStore.config.cookie_source = "file";
     await saveConfig();
     message.success(t("msg_cookies_saved"));
   }
@@ -756,14 +735,14 @@ const pickCookie = async () => {
 const pickOutputDir = async () => {
   const d = await apiClient.selectFolder();
   if (d) {
-    config.value.output_dir = d;
+    configStore.config.output_dir = d;
     await saveConfig();
   }
 };
 
 const openOutputDir = () => {
-  if (config.value.output_dir) {
-    apiClient.openInExplorer(config.value.output_dir);
+  if (configStore.config.output_dir) {
+    apiClient.openInExplorer(configStore.config.output_dir);
   }
 };
 

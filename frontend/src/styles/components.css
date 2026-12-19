@@ -1,0 +1,116 @@
+    /* Pro Panel Cards */
+    .studio-panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 20px 24px;
+    }
+    .panel-header {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-main);
+      letter-spacing: 0.2px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Form Layouts */
+    .form-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .field-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.4;
+      color: var(--text-muted);
+    }
+
+    /* Sub Navigation Tabs (Unified Pill Segmented Style matching URL Downloader & Sidebar) */
+    .studio-subtabs {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      background: rgba(255, 255, 255, 0.04);
+      padding: 4px;
+      border-radius: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      width: fit-content;
+      max-width: 100%;
+      margin-bottom: 20px;
+    }
+    .subtab-btn {
+      padding: 6px 14px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-sub);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      background: transparent;
+      border: 1px solid transparent;
+      outline: none;
+      box-sizing: border-box;
+    }
+    .subtab-btn:hover {
+      color: var(--text-main);
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .subtab-btn.is-active {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: #34d399;
+      font-weight: 500;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+    }
+
+    /* 3x3 Position Grid */
+    .grid-3x3 {
+      display: grid;
+      grid-template-columns: repeat(3, 38px);
+      gap: 5px;
+      background: var(--bg-sidebar);
+      padding: 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border-color);
+      width: fit-content;
+    }
+    .grid-cell {
+      width: 38px;
+      height: 32px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      color: var(--text-sub);
+      transition: all 0.15s ease;
+    }
+    .grid-cell:hover {
+      background: var(--bg-panel-subtle);
+      color: var(--text-main);
+    }
+    .grid-cell.is-selected {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: white;
+      font-weight: 600;
+    }
+

@@ -269,7 +269,7 @@ const pickAudio = async () => {
 };
 
 const buildParams = (op: string) => {
-  const p: any = {};
+  const p: Record<string, unknown> = {};
   if (configStore.config.output_dir) p.output_dir = configStore.config.output_dir;
 
   if (op === "normalize_audio") {
@@ -288,7 +288,7 @@ const buildParams = (op: string) => {
   } else if (op === "extract_audio") {
     p.format = extractForm.value.format;
     p.bitrate = extractForm.value.bitrate;
-    const codec = (queueStore.activeTechSpecs?.audio_codec || "").toLowerCase();
+    const codec = (queueStore.activeTechSpecs?.audio?.codec || "").toLowerCase();
     if (codec === "aac") p.ext = "m4a";
     else if (codec === "opus") p.ext = "opus";
     else if (codec === "mp3") p.ext = "mp3";

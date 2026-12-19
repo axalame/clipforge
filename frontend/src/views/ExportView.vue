@@ -278,7 +278,7 @@ const gifQualityOptions = computed(() => [
 ]);
 
 const buildParams = (op: string) => {
-  const p: any = {};
+  const p: Record<string, unknown> = {};
   if (configStore.config.output_dir) p.output_dir = configStore.config.output_dir;
 
   if (op === "compress") {
