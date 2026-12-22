@@ -1,4 +1,4 @@
-use crate::ffmpeg::FFmpegBuilder;
+use crate::ffmpeg::{build_compress_two_pass, detect_black_bars, detect_encoders, FFmpegBuilder};
 use crate::media_info::get_media_info;
 use crate::media_server::get_media_server_url;
 use crate::process_runner::ProcessCallbacks;
@@ -146,6 +146,19 @@ impl Api {
                 self.start_batch(op, files, params)
             }
             "start_download" => self.start_download(args.get(0).unwrap_or(&Value::Null)),
+            "start_download_queue" => {
+                let urls = args.get(0).cloned().unwrap_or_else(|| json!([]));
+                let params = args.get(1).cloned().unwrap_or_else(|| json!({}));
+                self.start_download_queue(urls, params)
+            }
+            "detect_encoders" => detect_encoders(&self.state.config()),
+            "detect_crop" => {
+                let path = args.get(0).and_then(|v| v.as_str()).unwrap_or("");
+                match detect_black_bars(&self.state.config(), path) {
+                    Ok(val) => val,
+                    Err(e) => json!({ "ok": false, "error": e }),
+                }
+            }
             "analyze_url" => {
                 match analyze_url(args.get(0).unwrap_or(&Value::Null), &self.state.config()) {
                     Ok(val) => val,
@@ -453,6 +466,9 @@ impl Api {
         if let Some(sr) = info["audio"]["sample_rate"].as_i64().filter(|&s| s > 0) {
             enriched["audio_sample_rate"] = json!(sr);
         }
+        if enriched.get("has_audio").is_none() {
+            enriched["has_audio"] = json!(!info["audio"].is_null());
+        }
         (enriched, dur)
     }
 
@@ -462,7 +478,139 @@ impl Api {
         }
 
         let (enriched, duration) = self.enrich_params_with_media_info(input_file, params);
-        let builder = FFmpegBuilder::new(self.state.config());
+        let cfg = self.state.config();
+
+        // True 2-Pass Fit-to-Size for libx264 / libx265 / libvpx-vp9
+        if operation == "compress"
+            && enriched["two_pass"].as_bool().unwrap_or(false)
+            && enriched["target_size_mb"].as_f64().unwrap_or(0.0) > 0.0
+        {
+            if let Ok((pass1, pass2, target_out, temp_files)) =
+                build_compress_two_pass(&cfg, input_file, &enriched, None)
+            {
+                let start_payload = json!({
+                    "operation": "compress (2-pass)",
+                    "cmd": format!("PASS 1: {}\nPASS 2: {}", pass1.join(" "), pass2.join(" "))
+                })
+                .to_string();
+                let _ = self.proxy.send_event(UserEvent::EvalJs(format!(
+                    "if (window.onTaskStarted) window.onTaskStarted({});",
+                    start_payload
+                )));
+
+                let proxy = self.proxy.clone();
+                let state = self.state.clone();
+                let target_clone = target_out.clone();
+                thread::spawn(move || {
+                    struct Pass1Callbacks {
+                        proxy: EventLoopProxy<UserEvent>,
+                    }
+                    impl ProcessCallbacks for Pass1Callbacks {
+                        fn on_progress(&self, data: Value) {
+                            let pct = data["percent"].as_f64().unwrap_or(0.0) * 0.5;
+                            let payload = serde_json::to_string(&json!({
+                                "percent": (pct * 10.0).round() / 10.0,
+                                "speed": data["speed"].as_str().unwrap_or("")
+                            }))
+                            .unwrap_or_else(|_| "{}".to_string());
+                            let _ = self.proxy.send_event(UserEvent::EvalJs(format!(
+                                "if (window.onTaskProgress) window.onTaskProgress({});",
+                                payload
+                            )));
+                        }
+                        fn on_log(&self, line: &str) {
+                            let payload = serde_json::to_string(line).unwrap_or_default();
+                            let _ = self.proxy.send_event(UserEvent::EvalJs(format!(
+                                "if (window.onTaskLog) window.onTaskLog({});",
+                                payload
+                            )));
+                        }
+                        fn on_success(&self, _out: &str, _msg: &str) {
+                            let payload = serde_json::to_string(
+                                "[2-PASS] Проход 1 завершён, запускаю проход 2...",
+                            )
+                            .unwrap_or_default();
+                            let _ = self.proxy.send_event(UserEvent::EvalJs(format!(
+                                "if (window.onTaskLog) window.onTaskLog({});",
+                                payload
+                            )));
+                        }
+                        fn on_error(&self, error: &str) {
+                            let payload = serde_json::to_string(&json!({ "error": error }))
+                                .unwrap_or_default();
+                            let _ = self.proxy.send_event(UserEvent::EvalJs(format!(
+                                "if (window.onTaskError) window.onTaskError({});",
+                                payload
+                            )));
+                        }
+                        fn on_cancel(&self) {
+                            let _ = self.proxy.send_event(UserEvent::EvalJs(
+                                "if (window.onTaskCancelled) window.onTaskCancelled();".to_string(),
+                            ));
+                        }
+                    }
+
+                    struct Pass2Callbacks {
+                        inner: ApiCallbacks,
+                    }
+                    impl ProcessCallbacks for Pass2Callbacks {
+                        fn on_progress(&self, data: Value) {
+                            let pct = 50.0 + data["percent"].as_f64().unwrap_or(0.0) * 0.5;
+                            let mut patched = data;
+                            patched["percent"] = json!((pct * 10.0).round() / 10.0);
+                            self.inner.on_progress(patched);
+                        }
+                        fn on_log(&self, line: &str) {
+                            self.inner.on_log(line);
+                        }
+                        fn on_success(&self, output_file: &str, message: &str) {
+                            self.inner.on_success(output_file, message);
+                        }
+                        fn on_error(&self, error: &str) {
+                            self.inner.on_error(error);
+                        }
+                        fn on_cancel(&self) {
+                            self.inner.on_cancel();
+                        }
+                    }
+
+                    let p1_ok = state
+                        .runner
+                        .run_command(
+                            &pass1,
+                            &target_clone,
+                            duration,
+                            Vec::new(),
+                            Arc::new(Pass1Callbacks {
+                                proxy: proxy.clone(),
+                            }),
+                        )
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or(false);
+
+                    if p1_ok && !state.runner.is_cancelled() {
+                        let cb2 = Arc::new(Pass2Callbacks {
+                            inner: ApiCallbacks::new(proxy, state.clone()),
+                        });
+                        if let Some(h2) = state.runner.run_command(
+                            &pass2,
+                            &target_clone,
+                            duration,
+                            temp_files,
+                            cb2,
+                        ) {
+                            let _ = h2.join();
+                        }
+                    } else {
+                        crate::process_runner::cleanup_temp_files(&temp_files);
+                    }
+                });
+
+                return json!({ "status": "started", "output": target_out, "two_pass": true });
+            }
+        }
+
+        let builder = FFmpegBuilder::new(cfg);
         let ff_cmd = match builder.build_command(operation, input_file, &enriched, None) {
             Ok(res) => res,
             Err(e) => return json!({ "error": e }),
@@ -488,6 +636,102 @@ impl Api {
         );
 
         json!({ "status": "started", "output": ff_cmd.target_out })
+    }
+
+    fn start_download_queue(&self, urls_val: Value, params_val: Value) -> Value {
+        if self.state.runner.is_running() {
+            return json!({ "error": "Другая операция уже выполняется" });
+        }
+        let urls: Vec<String> = urls_val
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if urls.is_empty() {
+            return json!({ "error": "Список ссылок пуст" });
+        }
+
+        let proxy = self.proxy.clone();
+        let state = self.state.clone();
+
+        let start_payload = json!({
+            "operation": format!("Очередь загрузок ({})", urls.len()),
+            "cmd": format!("{} URL", urls.len())
+        })
+        .to_string();
+        let _ = proxy.send_event(UserEvent::EvalJs(format!(
+            "if (window.onTaskStarted) window.onTaskStarted({});",
+            start_payload
+        )));
+
+        thread::spawn(move || {
+            let total = urls.len();
+            let mut processed = 0;
+            state.runner.reset_cancelled();
+
+            for (idx, url) in urls.iter().enumerate() {
+                if state.runner.is_cancelled() {
+                    break;
+                }
+                let platform = detect_platform(url);
+                let payload = json!({
+                    "index": idx + 1,
+                    "total": total,
+                    "name": format!("{} — {}", platform, url)
+                })
+                .to_string();
+                let _ = proxy.send_event(UserEvent::EvalJs(format!(
+                    "if (window.onBatchFileStart) window.onBatchFileStart({});",
+                    payload
+                )));
+
+                let mut item_params = if params_val.is_object() {
+                    params_val.clone()
+                } else {
+                    json!({})
+                };
+                item_params["url"] = json!(url);
+
+                let (cmd, out_dir) = match build_ytdlp_command(&item_params, &state.config()) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let err_msg = format!("[ОШИБКА] {}: {}", url, e);
+                        let err_json = serde_json::to_string(&err_msg).unwrap_or_default();
+                        let _ = proxy.send_event(UserEvent::EvalJs(format!(
+                            "if (window.onTaskLog) window.onTaskLog({});",
+                            err_json
+                        )));
+                        continue;
+                    }
+                };
+
+                let cb = Arc::new(ApiCallbacks::new(proxy.clone(), state.clone()));
+                if let Some(handle) = state
+                    .runner
+                    .run_command(&cmd, &out_dir, None, Vec::new(), cb)
+                {
+                    let _ = handle.join();
+                }
+
+                if state.runner.is_cancelled() {
+                    break;
+                }
+                processed += 1;
+            }
+
+            let batch_res = json!({ "processed": processed, "total": total }).to_string();
+            let _ = proxy.send_event(UserEvent::EvalJs(format!(
+                "if (window.onBatchComplete) window.onBatchComplete({});",
+                batch_res
+            )));
+        });
+
+        json!({ "status": "started", "batch": true })
     }
 
     fn start_batch(&self, operation: &str, files_val: Value, params_val: Value) -> Value {

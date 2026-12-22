@@ -2,6 +2,8 @@ import type {
   AppConfig,
   AppUpdateInfo,
   BackendConfigResponse,
+  CropDetectResponse,
+  DetectEncodersResponse,
   MediaStreamTechSpecs,
   OperationResult,
   YtVideoMetadata,
@@ -30,6 +32,12 @@ interface ClipForgeNativeApi {
     params: Record<string, unknown>,
   ) => Promise<OperationResult>;
   start_download: (params: Record<string, unknown>) => Promise<OperationResult>;
+  start_download_queue: (
+    urls: string[],
+    params: Record<string, unknown>,
+  ) => Promise<OperationResult>;
+  detect_encoders: () => Promise<DetectEncodersResponse>;
+  detect_crop: (path: string) => Promise<CropDetectResponse>;
   analyze_url: (params: Record<string, unknown>) => Promise<YtVideoMetadata>;
   update_ytdlp: () => Promise<OperationResult>;
   check_deno_update: () => Promise<OperationResult>;
@@ -142,6 +150,31 @@ class ApiClient {
   async startDownload(params: Record<string, unknown>): Promise<OperationResult> {
     if (!this.rawApi) return { error: "Native API unavailable" };
     return this.rawApi.start_download(params);
+  }
+
+  async startDownloadQueue(
+    urls: string[],
+    params: Record<string, unknown>,
+  ): Promise<OperationResult> {
+    if (!this.rawApi) return { error: "Native API unavailable" };
+    return this.rawApi.start_download_queue(urls, params);
+  }
+
+  async detectEncoders(): Promise<DetectEncodersResponse> {
+    if (!this.rawApi) {
+      return {
+        ok: false,
+        encoders: [
+          { value: "libx264", label: "H.264 (CPU x264)", backend: "cpu", hardware: false },
+        ],
+      };
+    }
+    return this.rawApi.detect_encoders();
+  }
+
+  async detectCrop(path: string): Promise<CropDetectResponse> {
+    if (!this.rawApi) return { ok: false, error: "Native API unavailable" };
+    return this.rawApi.detect_crop(path);
   }
 
   async analyzeUrl(

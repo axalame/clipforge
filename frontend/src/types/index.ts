@@ -1,5 +1,13 @@
 export type StudioNav =
-  "download" | "trim" | "geometry" | "effects" | "audio" | "export" | "media" | "settings";
+  | "download"
+  | "trim"
+  | "geometry"
+  | "effects"
+  | "audio"
+  | "export"
+  | "pipeline"
+  | "media"
+  | "settings";
 
 export type ThemeMode = "system" | "dark" | "light";
 
@@ -209,8 +217,30 @@ export interface OperationResult {
   has_update?: boolean;
   is_latest?: boolean;
   updated?: boolean;
+  two_pass?: boolean;
   remote_version?: string;
   local_version?: string;
   version?: string;
   path?: string;
+}
+
+export interface EncoderInfo {
+  value: string;
+  label: string;
+  backend: "cpu" | "nvenc" | "qsv" | "amf";
+  hardware: boolean;
+}
+
+export interface DetectEncodersResponse {
+  ok: boolean;
+  encoders: EncoderInfo[];
+}
+
+export interface CropDetectResponse {
+  ok: boolean;
+  width?: number;
+  height?: number;
+  x?: number;
+  y?: number;
+  error?: string;
 }

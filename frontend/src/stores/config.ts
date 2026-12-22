@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { apiClient } from "@/api/client";
-import type { AppConfig, AppUpdateInfo, ComponentProgressPayload } from "@/types";
+import type { AppConfig, AppUpdateInfo, ComponentProgressPayload, EncoderInfo } from "@/types";
 
 export const useConfigStore = defineStore("config", () => {
   const config = ref<AppConfig>({
@@ -14,8 +14,12 @@ export const useConfigStore = defineStore("config", () => {
     ytdlp_channel: "Stable",
   });
 
-  const appVersion = ref("0.5.0");
+  const appVersion = ref("0.6.0");
   const cookieOk = ref(false);
+  const encoders = ref<EncoderInfo[]>([
+    { value: "libx264", label: "H.264 (CPU x264)", backend: "cpu", hardware: false },
+    { value: "libx265", label: "H.265 / HEVC (CPU x265)", backend: "cpu", hardware: false },
+  ]);
   const toolStatuses = ref({
     ytdlp: { ok: false, version: "", path: "", checking: false, downloading: false },
     deno: { ok: false, version: "", path: "", checking: false, downloading: false },
@@ -69,6 +73,17 @@ export const useConfigStore = defineStore("config", () => {
     }
   };
 
+  const fetchEncoders = async () => {
+    try {
+      const res = await apiClient.detectEncoders();
+      if (res?.encoders?.length) {
+        encoders.value = res.encoders;
+      }
+    } catch (e) {
+      console.error("fetchEncoders error:", e);
+    }
+  };
+
   const fetchConfig = async () => {
     try {
       const res = await apiClient.getConfig();
@@ -107,6 +122,9 @@ export const useConfigStore = defineStore("config", () => {
       }
     } catch (e) {
       console.error("fetchConfig error:", e);
+    }
+    if (toolStatuses.value.ffmpeg.ok) {
+      await fetchEncoders();
     }
   };
 
@@ -173,9 +191,11 @@ export const useConfigStore = defineStore("config", () => {
     config,
     appVersion,
     cookieOk,
+    encoders,
     toolStatuses,
     appUpdateInfo,
     fetchConfig,
+    fetchEncoders,
     saveConfig,
     checkComponent,
     checkAllComponents,

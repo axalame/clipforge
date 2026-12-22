@@ -54,6 +54,230 @@ pub(crate) fn build_trim(
     Ok(target_out)
 }
 
+/// Normalizes and merges overlapping intervals, returning sorted non-empty `(start, end)` spans.
+pub(crate) fn normalize_intervals(raw: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut items: Vec<(f64, f64)> = raw
+        .iter()
+        .copied()
+        .filter(|(s, e)| *e > *s && *e > 0.0)
+        .map(|(s, e)| (round_ms(s.max(0.0)), round_ms(e)))
+        .collect();
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (s, e) in items {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    merged
+}
+
+pub(crate) fn invert_intervals(cuts: &[(f64, f64)], total_duration: f64) -> Vec<(f64, f64)> {
+    let merged = normalize_intervals(cuts);
+    let mut keeps = Vec::new();
+    let mut cursor = 0.0_f64;
+    for (s, e) in merged {
+        if s - cursor >= 0.05 {
+            keeps.push((round_ms(cursor), round_ms(s)));
+        }
+        cursor = cursor.max(e.min(total_duration));
+    }
+    if total_duration - cursor >= 0.05 {
+        keeps.push((round_ms(cursor), round_ms(total_duration)));
+    }
+    keeps
+}
+
+/// Multi-segment trim (`mode: "keep"`) or middle cutout (`mode: "cut"`) in a single FFmpeg pass.
+pub(crate) fn build_multi_trim(
+    cmd: &mut Vec<String>,
+    input_path: &str,
+    params: &Value,
+    out_dir: &str,
+    output_path: Option<&str>,
+) -> Result<String, String> {
+    let mode = params["mode"].as_str().unwrap_or("keep");
+    let has_audio = params["has_audio"].as_bool().unwrap_or(true);
+    let total_dur = params["duration"].as_f64().unwrap_or(0.0);
+
+    let seg_arr = params["segments"]
+        .as_array()
+        .ok_or_else(|| "Список отрезков не указан".to_string())?;
+    let mut parsed: Vec<(f64, f64)> = Vec::new();
+    for item in seg_arr {
+        let s = item["start"].as_f64().unwrap_or(0.0);
+        let e = item["end"].as_f64().unwrap_or(0.0);
+        if e > s {
+            parsed.push((s, e));
+        }
+    }
+    if parsed.is_empty() {
+        return Err("Укажите хотя бы один корректный отрезок (Конец > Начало)".to_string());
+    }
+
+    let keeps = if mode == "cut" {
+        if total_dur <= 0.0 {
+            return Err("Не удалось определить длительность видео для вырезания".to_string());
+        }
+        let k = invert_intervals(&parsed, total_dur);
+        if k.is_empty() {
+            return Err("Не осталось ни одного фрагмента после вырезания".to_string());
+        }
+        k
+    } else {
+        let m = normalize_intervals(&parsed);
+        if m.is_empty() {
+            return Err("Нет корректных отрезков для сохранения".to_string());
+        }
+        m
+    };
+
+    let mut parts = Vec::new();
+    let mut concat_inputs = String::new();
+    for (idx, &(start, end)) in keeps.iter().enumerate() {
+        parts.push(format!(
+            "[0:v]trim=start={:.3}:end={:.3},setpts=PTS-STARTPTS[v{}]",
+            start, end, idx
+        ));
+        if has_audio {
+            parts.push(format!(
+                "[0:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS[a{}]",
+                start, end, idx
+            ));
+            concat_inputs.push_str(&format!("[v{}][a{}]", idx, idx));
+        } else {
+            concat_inputs.push_str(&format!("[v{}]", idx));
+        }
+    }
+
+    if has_audio {
+        parts.push(format!(
+            "{}concat=n={}:v=1:a=1[outv][outa]",
+            concat_inputs,
+            keeps.len()
+        ));
+    } else {
+        parts.push(format!(
+            "{}concat=n={}:v=1:a=0[outv]",
+            concat_inputs,
+            keeps.len()
+        ));
+    }
+
+    let suffix = if mode == "cut" { "cutout" } else { "multitrim" };
+    let target_out = output_path
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| get_output_path(input_path, suffix, out_dir, None));
+
+    cmd.extend(vec![
+        "-i".to_string(),
+        input_path.to_string(),
+        "-filter_complex".to_string(),
+        parts.join(";"),
+        "-map".to_string(),
+        "[outv]".to_string(),
+    ]);
+    if has_audio {
+        cmd.extend(vec!["-map".to_string(), "[outa]".to_string()]);
+    }
+    push_x264_yuv420p(cmd);
+    cmd.extend(vec![
+        "-preset".to_string(),
+        "fast".to_string(),
+        "-crf".to_string(),
+        "20".to_string(),
+    ]);
+    if has_audio {
+        cmd.extend(vec![
+            "-c:a".to_string(),
+            "aac".to_string(),
+            "-b:a".to_string(),
+            "192k".to_string(),
+        ]);
+    } else {
+        cmd.push("-an".to_string());
+    }
+    cmd.extend(vec![
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        target_out.clone(),
+    ]);
+    Ok(target_out)
+}
+
+/// Reverse playback or boomerang (forward + reverse) with optional audio reversal.
+pub(crate) fn build_reverse(
+    cmd: &mut Vec<String>,
+    input_path: &str,
+    params: &Value,
+    out_dir: &str,
+    output_path: Option<&str>,
+) -> Result<String, String> {
+    let mode = params["mode"].as_str().unwrap_or("reverse");
+    let mute = params["mute"].as_bool().unwrap_or(false);
+    let has_audio = params["has_audio"].as_bool().unwrap_or(true) && !mute;
+
+    let (fc, suffix) = if mode == "boomerang" {
+        let fc = if has_audio {
+            "[0:v]split[v1][v2];[v2]reverse[vr];[0:a]asplit[a1][a2];[a2]areverse[ar];[v1][a1][vr][ar]concat=n=2:v=1:a=1[outv][outa]"
+        } else {
+            "[0:v]split[v1][v2];[v2]reverse[vr];[v1][vr]concat=n=2:v=1:a=0[outv]"
+        };
+        (fc.to_string(), "boomerang")
+    } else {
+        let fc = if has_audio {
+            "[0:v]reverse[outv];[0:a]areverse[outa]"
+        } else {
+            "[0:v]reverse[outv]"
+        };
+        (fc.to_string(), "reversed")
+    };
+
+    let target_out = output_path
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| get_output_path(input_path, suffix, out_dir, None));
+
+    cmd.extend(vec![
+        "-i".to_string(),
+        input_path.to_string(),
+        "-filter_complex".to_string(),
+        fc,
+        "-map".to_string(),
+        "[outv]".to_string(),
+    ]);
+    if has_audio {
+        cmd.extend(vec!["-map".to_string(), "[outa]".to_string()]);
+    }
+    push_x264_yuv420p(cmd);
+    cmd.extend(vec![
+        "-preset".to_string(),
+        "fast".to_string(),
+        "-crf".to_string(),
+        "20".to_string(),
+    ]);
+    if has_audio {
+        cmd.extend(vec![
+            "-c:a".to_string(),
+            "aac".to_string(),
+            "-b:a".to_string(),
+            "192k".to_string(),
+        ]);
+    } else {
+        cmd.push("-an".to_string());
+    }
+    cmd.extend(vec![
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        target_out.clone(),
+    ]);
+    Ok(target_out)
+}
+
 pub(crate) fn build_split(
     cmd: &mut Vec<String>,
     input_path: &str,

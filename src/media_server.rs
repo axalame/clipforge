@@ -24,6 +24,7 @@ use tokio::sync::Semaphore;
 static SERVER_PORT: AtomicU16 = AtomicU16::new(0);
 
 const MAX_FRAME_CACHE_ENTRIES: usize = 64;
+const MAX_WAVEFORM_CACHE_ENTRIES: usize = 32;
 const MAX_CONCURRENT_FRAMES: usize = 2;
 const MAX_RANGE_SLICE: u64 = 2 * 1024 * 1024;
 
@@ -74,11 +75,14 @@ impl FrameCache {
     }
 }
 
+type WaveformCache = HashMap<(String, usize), Vec<f32>>;
+
 #[derive(Clone)]
 struct ServerState {
     app: AppState,
     frame_semaphore: Arc<Semaphore>,
     frame_cache: Arc<Mutex<FrameCache>>,
+    waveform_cache: Arc<Mutex<WaveformCache>>,
 }
 
 pub fn start_media_server(app_state: AppState) -> String {
@@ -92,6 +96,7 @@ pub fn start_media_server(app_state: AppState) -> String {
         app: app_state,
         frame_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_FRAMES)),
         frame_cache: Arc::new(Mutex::new(FrameCache::new())),
+        waveform_cache: Arc::new(Mutex::new(HashMap::new())),
     };
 
     thread::spawn(move || {
@@ -112,6 +117,8 @@ pub fn start_media_server(app_state: AppState) -> String {
             let router = Router::new()
                 .route("/health", get(health_handler))
                 .route("/frame", get(frame_handler))
+                .route("/compare-frame", get(compare_frame_handler))
+                .route("/waveform", get(waveform_handler))
                 .route("/image", get(image_handler))
                 .route("/video", get(video_handler))
                 .fallback(static_handler)
@@ -233,6 +240,218 @@ async fn frame_handler(
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "image/jpeg")
                 .header(header::CACHE_CONTROL, "private, max-age=300")
+                .body(Body::from(out.stdout))
+                .unwrap();
+        }
+    }
+
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+fn compute_waveform_peaks(pcm_le_bytes: &[u8], buckets: usize) -> Vec<f32> {
+    let target = buckets.clamp(32, 1024);
+    let total_samples = pcm_le_bytes.len() / 2;
+    if total_samples == 0 {
+        return vec![0.0; target];
+    }
+    let chunk_size = (total_samples / target).max(1);
+    let mut peaks = Vec::with_capacity(target);
+    let mut max_peak = 0.0_f32;
+
+    for i in 0..target {
+        let start = i * chunk_size;
+        if start >= total_samples {
+            peaks.push(0.0);
+            continue;
+        }
+        let end = (start + chunk_size).min(total_samples);
+        let mut local_max = 0_i32;
+        for s_idx in start..end {
+            let b0 = pcm_le_bytes[s_idx * 2];
+            let b1 = pcm_le_bytes[s_idx * 2 + 1];
+            let sample = i16::from_le_bytes([b0, b1]) as i32;
+            let amp = sample.abs();
+            if amp > local_max {
+                local_max = amp;
+            }
+        }
+        let val = local_max as f32 / 32768.0;
+        if val > max_peak {
+            max_peak = val;
+        }
+        peaks.push(val);
+    }
+
+    if max_peak > 0.001 {
+        for p in &mut peaks {
+            *p = ((*p / max_peak) * 1000.0).round() / 1000.0;
+        }
+    }
+    peaks
+}
+
+async fn waveform_handler(
+    State(state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(file_path) = params.get("path") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_safe_allowed_file(&state.app, file_path, ALLOWED_MEDIA) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let samples: usize = params
+        .get("samples")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(240)
+        .clamp(32, 1024);
+    let cache_key = (file_path.clone(), samples);
+
+    if let Ok(cache) = state.waveform_cache.lock() {
+        if let Some(peaks) = cache.get(&cache_key) {
+            let body = serde_json::json!({ "ok": true, "peaks": peaks }).to_string();
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CACHE_CONTROL, "private, max-age=600")
+                .body(Body::from(body))
+                .unwrap();
+        }
+    }
+
+    let Ok(_permit) = state.frame_semaphore.clone().acquire_owned().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+
+    let ffmpeg = state.app.config().ffmpeg_exe();
+    let fp = file_path.clone();
+
+    let result = tokio::task::spawn_blocking(move || {
+        silent_cmd(ffmpeg)
+            .args([
+                "-v", "error", "-i", &fp, "-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "-",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+    })
+    .await;
+
+    if let Ok(Ok(out)) = result {
+        if out.status.success() {
+            let peaks = compute_waveform_peaks(&out.stdout, samples);
+            if let Ok(mut cache) = state.waveform_cache.lock() {
+                if cache.len() >= MAX_WAVEFORM_CACHE_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(cache_key, peaks.clone());
+            }
+            let body = serde_json::json!({ "ok": true, "peaks": peaks }).to_string();
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CACHE_CONTROL, "private, max-age=600")
+                .body(Body::from(body))
+                .unwrap();
+        }
+    }
+
+    let body = serde_json::json!({ "ok": false, "peaks": [] }).to_string();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// Renders a single filtered frame at timestamp `t` for live Before/After comparison slider.
+async fn compare_frame_handler(
+    State(state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(file_path) = params.get("path") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_safe_allowed_file(&state.app, file_path, ALLOWED_MEDIA) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let t_sec = params
+        .get("t")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.5)
+        .clamp(0.0, 86_400.0);
+    let ts = format!("{:.2}", t_sec);
+    let mode = params.get("mode").map(String::as_str).unwrap_or("original");
+    let val = params
+        .get("val")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(23.0);
+
+    let Ok(_permit) = state.frame_semaphore.clone().acquire_owned().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+
+    let ffmpeg = state.app.config().ffmpeg_exe();
+    let fp = file_path.clone();
+    let mode_owned = mode.to_string();
+
+    let result = tokio::task::spawn_blocking(move || {
+        let mut cmd = silent_cmd(ffmpeg);
+        cmd.args(["-y", "-ss", &ts, "-i", &fp, "-vframes", "1"]);
+
+        match mode_owned.as_str() {
+            "compress" => {
+                // Map CRF (14..45) roughly to MJPEG qscale (2..31) for instant visual preview
+                let q = ((val - 14.0) * 0.9 + 2.0).round().clamp(2.0, 31.0) as i64;
+                cmd.args(["-vf", "scale=min(960\\,iw):-2", "-q:v", &q.to_string()]);
+            }
+            "blur" => {
+                let r = (val / 4.0).round().clamp(2.0, 25.0) as i64;
+                cmd.args([
+                    "-vf",
+                    &format!("scale=min(960\\,iw):-2,boxblur=luma_radius={}:luma_power=2", r),
+                    "-q:v",
+                    "3",
+                ]);
+            }
+            "shorts" => {
+                let r = val.round().clamp(5.0, 50.0) as i64;
+                cmd.args([
+                    "-filter_complex",
+                    &format!(
+                        "[0:v]scale=540:960:force_original_aspect_ratio=increase,crop=540:960,boxblur={}:3[bg];[0:v]scale=540:960:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2",
+                        r
+                    ),
+                    "-q:v",
+                    "3",
+                ]);
+            }
+            "hflip" => {
+                cmd.args(["-vf", "scale=min(960\\,iw):-2,hflip", "-q:v", "3"]);
+            }
+            "vflip" => {
+                cmd.args(["-vf", "scale=min(960\\,iw):-2,vflip", "-q:v", "3"]);
+            }
+            _ => {
+                cmd.args(["-vf", "scale=min(960\\,iw):-2", "-q:v", "2"]);
+            }
+        }
+
+        cmd.args(["-f", "image2pipe", "-vcodec", "mjpeg", "-"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+    })
+    .await;
+
+    if let Ok(Ok(out)) = result {
+        if out.status.success() && !out.stdout.is_empty() {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .header(header::CACHE_CONTROL, "no-store")
                 .body(Body::from(out.stdout))
                 .unwrap();
         }
@@ -554,5 +773,18 @@ mod tests {
             files.iter().any(|f| f.starts_with("assets/index")),
             "assets must be embedded"
         );
+    }
+
+    #[test]
+    fn test_compute_waveform_peaks_normalizes() {
+        let mut pcm = Vec::new();
+        for i in 0..64i16 {
+            let sample: i16 = if i < 32 { 16384 } else { 8192 };
+            pcm.extend_from_slice(&sample.to_le_bytes());
+        }
+        let peaks = compute_waveform_peaks(&pcm, 32);
+        assert_eq!(peaks.len(), 32);
+        assert_eq!(peaks[0], 1.0);
+        assert!((peaks[31] - 0.5).abs() < 0.01);
     }
 }

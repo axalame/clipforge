@@ -73,6 +73,11 @@
             :autosize="{ minRows: 2, maxRows: 5 }"
             class="yt-batch-input"
           />
+          <div style="display:flex; gap:14px; flex-wrap:wrap; margin-top:10px;">
+            <n-checkbox v-model:checked="ytAllowPlaylist">{{ t('opt_allow_playlist') }}</n-checkbox>
+            <n-checkbox v-model:checked="ytBatchSubsOnly">{{ t('method_subs_only') }}</n-checkbox>
+            <n-checkbox v-model:checked="ytBatchThumbOnly">{{ t('method_thumb_only') }}</n-checkbox>
+          </div>
         </div>
 
         <!-- Under input action bar -->
@@ -89,7 +94,8 @@
             </n-button>
           </div>
           <div class="yt-quick-right">
-            <n-button type="primary" round size="medium" :loading="isAnalyzing" @click="handleAnalyze" style="padding:0 24px;">
+            <n-button v-if="ytDownloadType === 'batch'" type="primary" round size="medium" @click="handleBatchDownloadQueue" style="padding:0 24px;">{{ t('btn_download_queue') }}</n-button>
+            <n-button v-else type="primary" round size="medium" :loading="isAnalyzing" @click="handleAnalyze" style="padding:0 24px;">
               <template #icon>
                 <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="2.2" fill="none">
                   <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
@@ -171,6 +177,8 @@
             <button class="yt-mode-btn" :class="{ 'is-selected': downloadMode === 'default' }" @click="downloadMode = 'default'">{{ t('method_default') }}</button>
             <button class="yt-mode-btn" :class="{ 'is-selected': downloadMode === 'video_only' }" @click="downloadMode = 'video_only'">{{ t('method_video_only') }}</button>
             <button class="yt-mode-btn" :class="{ 'is-selected': downloadMode === 'audio_only' }" @click="downloadMode = 'audio_only'">{{ t('method_audio_only') }}</button>
+            <button class="yt-mode-btn" :class="{ 'is-selected': downloadMode === 'subs_only' }" @click="downloadMode = 'subs_only'">{{ t('method_subs_only') }}</button>
+            <button class="yt-mode-btn" :class="{ 'is-selected': downloadMode === 'thumb_only' }" @click="downloadMode = 'thumb_only'">{{ t('method_thumb_only') }}</button>
           </div>
 
           <!-- Stream selection for video and audio -->
@@ -217,6 +225,7 @@
 
           <!-- Advanced options checkboxes -->
           <div class="yt-checkbox-grid">
+            <n-checkbox v-model:checked="ytAllowPlaylist">{{ t('opt_allow_playlist') }}</n-checkbox>
             <n-checkbox v-model:checked="ytEmbedMeta">{{ t('embed_meta') }}</n-checkbox>
             <n-checkbox v-model:checked="ytEmbedSubs">{{ t('embed_subs') }}</n-checkbox>
             <n-checkbox v-model:checked="ytWriteSubs">{{ t('write_subs') }}</n-checkbox>
@@ -465,7 +474,10 @@ const ytUrl = ref("");
 const isAnalyzing = ref(false);
 const ytVideoMeta = ref<YtVideoMetadata | null>(null);
 
-const downloadMode = ref<"default" | "video_only" | "audio_only">("default");
+const downloadMode = ref<"default" | "video_only" | "audio_only" | "subs_only" | "thumb_only">("default");
+const ytAllowPlaylist = ref<boolean>(false);
+const ytBatchSubsOnly = ref<boolean>(false);
+const ytBatchThumbOnly = ref<boolean>(false);
 const selectedVideoFormatId = ref<string>("");
 const selectedAudioFormatId = ref<string>("");
 const ytContainer = ref<string>("mp4");
@@ -671,6 +683,9 @@ const handleDownload = async () => {
     format_id: formatId || undefined,
     height: selectedHeight > 0 ? selectedHeight : undefined,
     extract_audio: downloadMode.value === "audio_only",
+    subs_only: downloadMode.value === "subs_only",
+    thumb_only: downloadMode.value === "thumb_only",
+    playlist: ytAllowPlaylist.value,
     format: ytContainer.value || "mp4",
     start_time: ytEnableTrim.value ? ytTrimStart.value.trim() : "",
     end_time: ytEnableTrim.value ? ytTrimEnd.value.trim() : "",
@@ -705,6 +720,29 @@ const handleDownload = async () => {
   taskStore.addHistoryItem(newItem);
   taskStore.terminalLogs = "";
   await apiClient.startDownload(params);
+};
+
+const handleBatchDownloadQueue = async () => {
+  const urls = ytUrl.value
+    .split(/\r?\n/)
+    .map((u) => u.trim())
+    .filter((u) => u.startsWith("http://") || u.startsWith("https://"));
+  if (urls.length === 0) {
+    message.warning(t("msg_enter_url"));
+    return;
+  }
+  taskStore.terminalLogs = "";
+  const queueParams: Record<string, unknown> = {
+    playlist: ytAllowPlaylist.value,
+    subs_only: ytBatchSubsOnly.value,
+    thumb_only: ytBatchThumbOnly.value,
+    sub_langs: ytSubLang.value,
+    format: ytContainer.value || "mp4",
+    cookie_file: configStore.config.cookie_file,
+    output_dir: configStore.config.output_dir || undefined,
+    embed_metadata: ytEmbedMeta.value,
+  };
+  await apiClient.startDownloadQueue(urls, queueParams);
 };
 
 const cancelTask = async () => {

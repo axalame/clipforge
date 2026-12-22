@@ -104,6 +104,17 @@
         <span>{{ t('nav_export') }}</span>
       </div>
 
+      <div class="nav-item" :class="{ 'is-active': appStore.activeNav === 'pipeline' }" @click="appStore.activeNav = 'pipeline'">
+        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="6" height="6" rx="1"/>
+          <rect x="15" y="3" width="6" height="6" rx="1"/>
+          <rect x="9" y="15" width="6" height="6" rx="1"/>
+          <path d="M9 6h6M12 9v6"/>
+        </svg>
+        <span>{{ t('nav_pipeline') }}</span>
+        <span v-if="pipelineStore.enabledCount > 0" style="margin-left:auto; font-size:11px; background:var(--accent); color:#052e16; font-weight:700; padding:1px 6px; border-radius:10px;">{{ pipelineStore.enabledCount }}</span>
+      </div>
+
       <div class="nav-item" :class="{ 'is-active': appStore.activeNav === 'media' }" @click="appStore.activeNav = 'media'">
         <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
           <rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/>
@@ -172,12 +183,14 @@ import { NButton } from "naive-ui";
 import { useAppStore } from "@/stores/app";
 import { useQueueStore } from "@/stores/queue";
 import { useConfigStore } from "@/stores/config";
+import { usePipelineStore } from "@/stores/pipeline";
 import { apiClient } from "@/api/client";
 
 const { t } = useI18n();
 const appStore = useAppStore();
 const queueStore = useQueueStore();
 const configStore = useConfigStore();
+const pipelineStore = usePipelineStore();
 
 const handlePickFiles = async () => {
   const files = await apiClient.selectFiles();

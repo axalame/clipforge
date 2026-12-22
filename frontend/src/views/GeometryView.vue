@@ -126,7 +126,9 @@
         </div>
         <n-flex :size="10">
           <n-button type="primary" @click="runOp('crop')">{{ t('btn_crop_file') }}</n-button>
+          <n-button secondary @click="runAutoCrop" :loading="isDetectingCrop">{{ t('btn_auto_crop') }}</n-button>
           <n-button secondary @click="runBatch('crop')">{{ t('btn_crop_queue') }}</n-button>
+          <n-button quaternary @click="pushToPipeline('crop')">+ {{ t('btn_add_to_chain') }}</n-button>
         </n-flex>
       </div>
     </div>
@@ -162,23 +164,38 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('resize')">{{ t('btn_resize_file') }}</n-button>
         <n-button secondary @click="runBatch('resize')">{{ t('btn_resize_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('resize')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
 
-    <!-- 3. Rotate Form -->
+    <!-- 3. Rotate & Flip Form -->
     <div v-if="subGeom === 'rotate'" class="studio-panel">
       <div class="panel-header">
         <span>{{ t('rotate_title') }}</span>
       </div>
-      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+        <n-button :secondary="rotateForm.angle !== 0" :type="rotateForm.angle === 0 ? 'primary' : 'default'" @click="rotateForm.angle = 0">0°</n-button>
         <n-button :secondary="rotateForm.angle !== 90" :type="rotateForm.angle === 90 ? 'primary' : 'default'" @click="rotateForm.angle = 90">{{ t('rot_90_cw') }}</n-button>
         <n-button :secondary="rotateForm.angle !== 180" :type="rotateForm.angle === 180 ? 'primary' : 'default'" @click="rotateForm.angle = 180">{{ t('rot_180') }}</n-button>
         <n-button :secondary="rotateForm.angle !== 270" :type="rotateForm.angle === 270 ? 'primary' : 'default'" @click="rotateForm.angle = 270">{{ t('rot_270') }}</n-button>
       </div>
+      <div style="display:flex; gap:18px; flex-wrap:wrap; margin-bottom:16px;">
+        <n-checkbox v-model:checked="rotateForm.hflip">{{ t('flip_horizontal') }}</n-checkbox>
+        <n-checkbox v-model:checked="rotateForm.vflip">{{ t('flip_vertical') }}</n-checkbox>
+      </div>
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('rotate')">{{ t('btn_rotate_file') }}</n-button>
         <n-button secondary @click="runBatch('rotate')">{{ t('btn_rotate_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('rotate')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
+      <BeforeAfterSlider
+        v-if="queueStore.activeFilePath && (rotateForm.hflip || rotateForm.vflip)"
+        style="margin-top:16px;"
+        :file-path="queueStore.activeFilePath"
+        :mode="rotateForm.hflip ? 'hflip' : 'vflip'"
+        :before-label="t('compare_before')"
+        :after-label="t('compare_after')"
+      />
     </div>
 
     <!-- 4. FPS Form -->
@@ -202,6 +219,7 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('change_fps')">{{ t('btn_fps_file') }}</n-button>
         <n-button secondary @click="runBatch('change_fps')">{{ t('btn_fps_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('change_fps')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
 
@@ -240,30 +258,44 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('smart_blur_9_16')">{{ t('btn_shorts_file') }}</n-button>
         <n-button secondary @click="runBatch('smart_blur_9_16')">{{ t('btn_shorts_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('smart_blur_9_16')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
+      <BeforeAfterSlider
+        v-if="queueStore.activeFilePath"
+        style="margin-top:16px;"
+        :file-path="queueStore.activeFilePath"
+        mode="shorts"
+        :val="shortsForm.blur"
+        :before-label="t('compare_before')"
+        :after-label="t('compare_after')"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   NButton,
+  NCheckbox,
   NSlider,
   NInputNumber,
   NTag,
   NFlex,
   useMessage,
 } from "naive-ui";
+import BeforeAfterSlider from "@/components/BeforeAfterSlider.vue";
 import { useQueueStore } from "@/stores/queue";
 import { useConfigStore } from "@/stores/config";
+import { usePipelineStore } from "@/stores/pipeline";
 import { apiClient } from "@/api/client";
 
 const { t } = useI18n();
 const message = useMessage();
 const queueStore = useQueueStore();
 const configStore = useConfigStore();
+const pipelineStore = usePipelineStore();
 
 const subGeom = ref<"crop" | "resize" | "rotate" | "fps" | "shorts">("crop");
 const stageRef = ref<HTMLElement | null>(null);
@@ -273,9 +305,146 @@ const isStagePlaying = ref<boolean>(false);
 
 const cropForm = ref({ x: 0, y: 0, width: 640, height: 360, use_exact: true });
 const resizeForm = ref({ width: 1280, height: 720, keep_aspect: true });
-const rotateForm = ref({ angle: 90 });
+const rotateForm = ref({ angle: 0, hflip: false, vflip: false });
+const isDetectingCrop = ref(false);
+const suppressAuto = ref(false);
+const cropTouched = ref(false);
+
+const buildStepParams = (op: "crop" | "resize" | "rotate" | "change_fps" | "smart_blur_9_16"): Record<string, unknown> => {
+  if (op === "crop") {
+    return {
+      width: cropForm.value.width,
+      height: cropForm.value.height,
+      x: cropForm.value.x,
+      y: cropForm.value.y,
+    };
+  }
+  if (op === "resize") {
+    return {
+      width: resizeForm.value.width,
+      height: resizeForm.value.height,
+      keep_aspect: resizeForm.value.keep_aspect,
+    };
+  }
+  if (op === "rotate") {
+    return {
+      angle: rotateForm.value.angle,
+      hflip: rotateForm.value.hflip,
+      vflip: rotateForm.value.vflip,
+    };
+  }
+  if (op === "change_fps") {
+    return { fps: fpsForm.value.fps };
+  }
+  return {
+    blur: shortsForm.value.blur,
+    width: shortsForm.value.width,
+    height: shortsForm.value.height,
+  };
+};
+
+const pushToPipeline = (op: "crop" | "resize" | "rotate" | "change_fps" | "smart_blur_9_16") => {
+  pipelineStore.addManualStep(op, buildStepParams(op));
+  message.success(t("msg_added_to_chain"));
+};
+
+const runAutoCrop = async () => {
+  if (!queueStore.activeFilePath) {
+    message.warning(t("msg_select_first"));
+    return;
+  }
+  isDetectingCrop.value = true;
+  try {
+    const res = await apiClient.detectCrop(queueStore.activeFilePath);
+    if (res?.ok && res.width && res.height) {
+      cropTouched.value = true;
+      cropForm.value.width = res.width;
+      cropForm.value.height = res.height;
+      cropForm.value.x = res.x || 0;
+      cropForm.value.y = res.y || 0;
+      message.success(`${t("msg_crop_detected")}: ${res.width}×${res.height} (${cropForm.value.x}, ${cropForm.value.y})`);
+    } else {
+      message.warning(res?.error || t("msg_crop_not_found"));
+    }
+  } finally {
+    isDetectingCrop.value = false;
+  }
+};
 const fpsForm = ref({ fps: 30 });
 const shortsForm = ref({ blur: 20, width: 1080, height: 1920 });
+
+watch(
+  rotateForm,
+  () => {
+    if (suppressAuto.value) return;
+    const isDirty = rotateForm.value.angle !== 0 || rotateForm.value.hflip || rotateForm.value.vflip;
+    if (isDirty) {
+      pipelineStore.upsertAutoStep("rotate", buildStepParams("rotate"));
+    } else {
+      pipelineStore.removeAutoStepIfReverted("rotate");
+    }
+  },
+  { deep: true }
+);
+
+watch(
+  cropForm,
+  () => {
+    if (suppressAuto.value || !cropTouched.value) return;
+    pipelineStore.upsertAutoStep("crop", buildStepParams("crop"));
+  },
+  { deep: true }
+);
+
+watch(
+  resizeForm,
+  () => {
+    if (suppressAuto.value || !queueStore.activeFilePath) return;
+    const dims = getVideoDims();
+    if (resizeForm.value.width !== dims.w || resizeForm.value.height !== dims.h) {
+      pipelineStore.upsertAutoStep("resize", buildStepParams("resize"));
+    } else {
+      pipelineStore.removeAutoStepIfReverted("resize");
+    }
+  },
+  { deep: true }
+);
+
+watch(
+  () => pipelineStore.pendingNavTarget?.nonce,
+  () => {
+    const target = pipelineStore.consumePendingFor("geometry");
+    if (!target) return;
+    suppressAuto.value = true;
+    subGeom.value = target.subtab as typeof subGeom.value;
+    const p = target.params;
+    if (target.stepType === "rotate") {
+      if (typeof p.angle === "number") rotateForm.value.angle = p.angle;
+      if (typeof p.hflip === "boolean") rotateForm.value.hflip = p.hflip;
+      if (typeof p.vflip === "boolean") rotateForm.value.vflip = p.vflip;
+    } else if (target.stepType === "crop") {
+      cropTouched.value = true;
+      if (typeof p.x === "number") cropForm.value.x = p.x;
+      if (typeof p.y === "number") cropForm.value.y = p.y;
+      if (typeof p.width === "number") cropForm.value.width = p.width;
+      if (typeof p.height === "number") cropForm.value.height = p.height;
+    } else if (target.stepType === "resize") {
+      if (typeof p.width === "number") resizeForm.value.width = p.width;
+      if (typeof p.height === "number") resizeForm.value.height = p.height;
+      if (typeof p.keep_aspect === "boolean") resizeForm.value.keep_aspect = p.keep_aspect;
+    } else if (target.stepType === "change_fps") {
+      if (typeof p.fps === "number") fpsForm.value.fps = p.fps;
+    } else if (target.stepType === "smart_blur_9_16") {
+      if (typeof p.blur === "number") shortsForm.value.blur = p.blur;
+      if (typeof p.width === "number") shortsForm.value.width = p.width;
+      if (typeof p.height === "number") shortsForm.value.height = p.height;
+    }
+    queueMicrotask(() => {
+      suppressAuto.value = false;
+    });
+  },
+  { immediate: true }
+);
 
 const getVideoDims = () => {
   const w = queueStore.selectedMediaInfo?.video?.width || 1280;
@@ -323,6 +492,7 @@ const onStageMouseDown = (e: MouseEvent) => {
   const clickY = e.clientY - rect.top;
 
   stageMode.value = "draw_crop";
+  cropTouched.value = true;
   dragStart.value = { x: clickX, y: clickY, mouseX: e.clientX, mouseY: e.clientY, initX: 0, initY: 0, initW: 0, initH: 0 };
   const { w: vW, h: vH } = getVideoDims();
   cropForm.value.x = Math.round((clickX / rect.width) * vW);
@@ -334,6 +504,7 @@ const onStageMouseDown = (e: MouseEvent) => {
 
 const onStartMoveCrop = (e: MouseEvent) => {
   stageMode.value = "move_crop";
+  cropTouched.value = true;
   dragStart.value = {
     x: 0,
     y: 0,
@@ -348,6 +519,7 @@ const onStartMoveCrop = (e: MouseEvent) => {
 
 const onStartResizeCrop = (e: MouseEvent) => {
   stageMode.value = "resize_crop";
+  cropTouched.value = true;
   dragStart.value = {
     x: 0,
     y: 0,
@@ -445,11 +617,15 @@ const stopListeners = () => {
 
 onMounted(() => {
   startListeners();
+  suppressAuto.value = true;
   const dims = getVideoDims();
   cropForm.value.width = dims.w;
   cropForm.value.height = dims.h;
   resizeForm.value.width = dims.w;
   resizeForm.value.height = dims.h;
+  queueMicrotask(() => {
+    suppressAuto.value = false;
+  });
 });
 
 onActivated(() => {
@@ -483,6 +659,8 @@ const runOp = async (op: string) => {
     params.keep_aspect = resizeForm.value.keep_aspect;
   } else if (op === "rotate") {
     params.angle = rotateForm.value.angle;
+    params.hflip = rotateForm.value.hflip;
+    params.vflip = rotateForm.value.vflip;
   } else if (op === "change_fps") {
     params.fps = fpsForm.value.fps;
   } else if (op === "smart_blur_9_16") {
@@ -515,6 +693,8 @@ const runBatch = async (op: string) => {
     params.keep_aspect = resizeForm.value.keep_aspect;
   } else if (op === "rotate") {
     params.angle = rotateForm.value.angle;
+    params.hflip = rotateForm.value.hflip;
+    params.vflip = rotateForm.value.vflip;
   } else if (op === "change_fps") {
     params.fps = fpsForm.value.fps;
   } else if (op === "smart_blur_9_16") {

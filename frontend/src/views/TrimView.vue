@@ -3,6 +3,8 @@
     <!-- Subtabs Navigation -->
     <div class="studio-subtabs">
       <button class="subtab-btn" :class="{ 'is-active': subTrim === 'trim' }" @click="subTrim = 'trim'">{{ t('sub_trim_cut') }}</button>
+      <button class="subtab-btn" :class="{ 'is-active': subTrim === 'multi' }" @click="subTrim = 'multi'">{{ t('sub_trim_multi') }}</button>
+      <button class="subtab-btn" :class="{ 'is-active': subTrim === 'reverse' }" @click="subTrim = 'reverse'">{{ t('sub_trim_reverse') }}</button>
       <button class="subtab-btn" :class="{ 'is-active': subTrim === 'split' }" @click="subTrim = 'split'">{{ t('sub_trim_split') }}</button>
       <button class="subtab-btn" :class="{ 'is-active': subTrim === 'speed' }" @click="subTrim = 'speed'">{{ t('sub_trim_speed') }}</button>
       <button class="subtab-btn" :class="{ 'is-active': subTrim === 'merge' }" @click="subTrim = 'merge'">{{ t('sub_trim_merge') }}</button>
@@ -53,6 +55,16 @@
         </div>
 
         <!-- Marker Fast Actions Bar -->
+        <WaveformTimeline
+          v-if="queueStore.activeFilePath"
+          style="margin-top:12px;"
+          :file-path="queueStore.activeFilePath"
+          :duration="maxTrimDuration"
+          :current-time="currentTrimTime"
+          :segments="[{ start: trimForm.start, end: trimForm.end, kind: 'keep' }]"
+          @seek="seekPreviewTo"
+        />
+
         <div v-if="queueStore.activeVideoSrc" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:12px; background:var(--bg-sidebar); padding:8px 12px; border-radius:6px; border:1px solid var(--border-color);">
           <div style="font-size:12px; color:var(--text-muted); font-family:Consolas, monospace;">
             {{ t('current_frame') }} <b style="color:#34d399;">{{ currentTrimTimeFormatted }}</b>
@@ -117,8 +129,81 @@
         <n-flex :size="10">
           <n-button type="primary" @click="runOp('trim')">{{ t('btn_trim_file') }}</n-button>
           <n-button secondary @click="runBatch('trim')">{{ t('btn_trim_queue') }}</n-button>
+          <n-button quaternary @click="pushToPipeline('trim')">+ {{ t('btn_add_to_chain') }}</n-button>
         </n-flex>
       </div>
+    </div>
+
+    <!-- 1b. Multi-Trim & Cutout (Single Pass) -->
+    <div v-if="subTrim === 'multi'" class="studio-panel">
+      <div class="panel-header">
+        <span>{{ t('multi_trim_title') }}</span>
+        <n-tag size="small" type="success" round>{{ multiForm.segments.length }} {{ t('multi_trim_count') }}</n-tag>
+      </div>
+
+      <div class="studio-subtabs" style="margin-bottom:14px;">
+        <button class="subtab-btn" :class="{ 'is-active': multiForm.mode === 'cut' }" @click="multiTouched = true; multiForm.mode = 'cut'">{{ t('multi_mode_cut') }}</button>
+        <button class="subtab-btn" :class="{ 'is-active': multiForm.mode === 'keep' }" @click="multiTouched = true; multiForm.mode = 'keep'">{{ t('multi_mode_keep') }}</button>
+      </div>
+
+      <WaveformTimeline
+        v-if="queueStore.activeFilePath"
+        style="margin-bottom:14px;"
+        :file-path="queueStore.activeFilePath"
+        :duration="maxTrimDuration"
+        :current-time="currentTrimTime"
+        :segments="multiWaveformSegments"
+        @seek="seekPreviewTo"
+      />
+
+      <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px;">
+        <div
+          v-for="(seg, idx) in multiForm.segments"
+          :key="idx"
+          style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;"
+        >
+          <span style="font-size:12px; color:var(--text-muted); min-width:26px;">#{{ idx + 1 }}</span>
+          <n-input-number v-model:value="seg.start" :min="0" :step="0.5" size="small" style="width:120px;" />
+          <span>→</span>
+          <n-input-number v-model:value="seg.end" :min="0.1" :step="0.5" size="small" style="width:120px;" />
+          <span style="font-size:12px; color:var(--text-muted);">{{ t('sec_unit') }}</span>
+          <n-button
+            v-if="multiForm.segments.length > 1"
+            size="tiny"
+            quaternary
+            type="error"
+            @click="removeMultiSegment(idx)"
+          >
+            {{ t('delete') }}
+          </n-button>
+        </div>
+      </div>
+
+      <n-flex :size="10">
+        <n-button secondary @click="addMultiSegment">+ {{ t('btn_add_segment') }}</n-button>
+        <n-button type="primary" @click="runOp('multi_trim')">{{ t('btn_apply_multi_trim') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('multi_trim')">+ {{ t('btn_add_to_chain') }}</n-button>
+      </n-flex>
+    </div>
+
+    <!-- 1c. Reverse & Boomerang -->
+    <div v-if="subTrim === 'reverse'" class="studio-panel">
+      <div class="panel-header">
+        <span>{{ t('reverse_title') }}</span>
+      </div>
+      <div class="studio-subtabs" style="margin-bottom:14px;">
+        <button class="subtab-btn" :class="{ 'is-active': reverseForm.mode === 'reverse' }" @click="reverseTouched = true; reverseForm.mode = 'reverse'">{{ t('mode_reverse') }}</button>
+        <button class="subtab-btn" :class="{ 'is-active': reverseForm.mode === 'boomerang' }" @click="reverseTouched = true; reverseForm.mode = 'boomerang'">{{ t('mode_boomerang') }}</button>
+      </div>
+      <div style="margin-bottom:16px; display:flex; align-items:center; gap:10px;">
+        <n-switch v-model:value="reverseForm.mute" />
+        <span style="font-size:13px;">{{ t('reverse_mute_label') }}</span>
+      </div>
+      <n-flex :size="10">
+        <n-button type="primary" @click="runOp('reverse')">{{ t('btn_apply_reverse') }}</n-button>
+        <n-button secondary @click="runBatch('reverse')">{{ t('btn_reverse_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('reverse')">+ {{ t('btn_add_to_chain') }}</n-button>
+      </n-flex>
     </div>
 
     <!-- 2. Split Form -->
@@ -214,6 +299,7 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('change_speed')">{{ t('btn_speed_file') }}</n-button>
         <n-button secondary @click="runBatch('change_speed')">{{ t('btn_speed_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('change_speed')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
 
@@ -249,15 +335,56 @@ import {
 } from "naive-ui";
 import { useQueueStore } from "@/stores/queue";
 import { useConfigStore } from "@/stores/config";
+import { usePipelineStore } from "@/stores/pipeline";
 import { apiClient } from "@/api/client";
+import WaveformTimeline from "@/components/WaveformTimeline.vue";
 
 const { t } = useI18n();
 const message = useMessage();
 const queueStore = useQueueStore();
 const configStore = useConfigStore();
+const pipelineStore = usePipelineStore();
 
-const subTrim = ref<"trim" | "split" | "speed" | "merge">("trim");
+const subTrim = ref<"trim" | "multi" | "reverse" | "split" | "speed" | "merge">("trim");
 const currentTrimTime = ref(0);
+
+const multiForm = ref({
+  mode: "cut" as "cut" | "keep",
+  segments: [{ start: 5, end: 10 }],
+});
+
+const reverseForm = ref({
+  mode: "reverse" as "reverse" | "boomerang",
+  mute: false,
+});
+
+const multiWaveformSegments = computed(() =>
+  multiForm.value.segments.map((s) => ({
+    start: s.start,
+    end: s.end,
+    kind: multiForm.value.mode,
+  })),
+);
+
+const addMultiSegment = () => {
+  multiTouched.value = true;
+  const last = multiForm.value.segments[multiForm.value.segments.length - 1];
+  const nextStart = last ? Math.round((last.end + 2) * 10) / 10 : 0;
+  multiForm.value.segments.push({ start: nextStart, end: nextStart + 5 });
+};
+
+const removeMultiSegment = (idx: number) => {
+  multiTouched.value = true;
+  multiForm.value.segments.splice(idx, 1);
+};
+
+const seekPreviewTo = (time: number) => {
+  currentTrimTime.value = time;
+  const video = document.getElementById("trim-preview-video") as HTMLVideoElement | null;
+  if (video) {
+    video.currentTime = time;
+  }
+};
 
 const roundMs = (v: number) => Math.round(Math.max(0, Number(v) || 0) * 1000) / 1000;
 
@@ -309,6 +436,47 @@ const speedForm = ref({
   keep_pitch: true,
 });
 
+const suppressAuto = ref(false);
+const multiTouched = ref(false);
+const reverseTouched = ref(false);
+
+const buildStepParams = (op: "trim" | "multi_trim" | "reverse" | "change_speed"): Record<string, unknown> => {
+  if (op === "trim") {
+    return {
+      start: roundMs(trimForm.value.start),
+      end: roundMs(trimForm.value.end),
+      accurate: !!trimForm.value.accurate,
+    };
+  }
+  if (op === "multi_trim") {
+    return {
+      mode: multiForm.value.mode,
+      segments: multiForm.value.segments.map((s) => ({
+        start: roundMs(s.start),
+        end: roundMs(s.end),
+      })),
+      duration: queueStore.selectedMediaInfo?.duration || 0,
+    };
+  }
+  if (op === "reverse") {
+    return {
+      mode: reverseForm.value.mode,
+      mute: reverseForm.value.mute,
+    };
+  }
+  return {
+    speed: speedForm.value.speed,
+    audio_mode: speedForm.value.audio_mode,
+    audio_speed: speedForm.value.audio_speed,
+    keep_pitch: speedForm.value.keep_pitch,
+  };
+};
+
+const pushToPipeline = (op: "trim" | "multi_trim" | "reverse" | "change_speed") => {
+  pipelineStore.addManualStep(op, buildStepParams(op));
+  message.success(t("msg_added_to_chain"));
+};
+
 const maxTrimDuration = computed(() => {
   const dur = queueStore.selectedMediaInfo?.duration;
   return dur && dur > 0 ? roundMs(dur) : 120;
@@ -337,13 +505,103 @@ watch(
 watch(
   () => [queueStore.activeFilePath, queueStore.selectedMediaInfo?.duration] as const,
   ([path, dur], [prevPath]) => {
+    suppressAuto.value = true;
     if (path !== prevPath) {
       trimForm.value.start = 0;
     }
     if (dur && dur > 0) {
       trimForm.value.end = roundMs(dur);
     }
+    queueMicrotask(() => {
+      suppressAuto.value = false;
+    });
   }
+);
+
+watch(
+  () => [trimForm.value.start, trimForm.value.end, trimForm.value.accurate] as const,
+  ([start, end]) => {
+    if (suppressAuto.value || !queueStore.activeFilePath) return;
+    const dur = queueStore.selectedMediaInfo?.duration || 0;
+    const isDirty = end > start && (start > 0.01 || (dur > 0 && end < dur - 0.05));
+    if (isDirty) {
+      pipelineStore.upsertAutoStep("trim", buildStepParams("trim"));
+    } else if (start <= 0.01 && (dur <= 0 || end >= dur - 0.05)) {
+      pipelineStore.removeAutoStepIfReverted("trim");
+    }
+  }
+);
+
+watch(
+  () => [speedForm.value.speed, speedForm.value.audio_mode, speedForm.value.audio_speed, speedForm.value.keep_pitch] as const,
+  ([speed, audioMode]) => {
+    if (suppressAuto.value) return;
+    const isDirty = Math.abs(speed - 1.0) > 0.001 || audioMode !== "sync";
+    if (isDirty) {
+      pipelineStore.upsertAutoStep("change_speed", buildStepParams("change_speed"));
+    } else {
+      pipelineStore.removeAutoStepIfReverted("change_speed");
+    }
+  }
+);
+
+watch(
+  multiForm,
+  () => {
+    if (suppressAuto.value || !multiTouched.value) return;
+    const hasValid = multiForm.value.segments.some((s) => s.end > s.start);
+    if (hasValid) {
+      pipelineStore.upsertAutoStep("multi_trim", buildStepParams("multi_trim"));
+    }
+  },
+  { deep: true }
+);
+
+watch(
+  reverseForm,
+  () => {
+    if (suppressAuto.value || !reverseTouched.value) return;
+    pipelineStore.upsertAutoStep("reverse", buildStepParams("reverse"));
+  },
+  { deep: true }
+);
+
+watch(
+  () => pipelineStore.pendingNavTarget?.nonce,
+  () => {
+    const target = pipelineStore.consumePendingFor("trim");
+    if (!target) return;
+    suppressAuto.value = true;
+    subTrim.value = target.subtab as typeof subTrim.value;
+    const p = target.params;
+    if (target.stepType === "trim") {
+      if (typeof p.start === "number") trimForm.value.start = p.start;
+      if (typeof p.end === "number") trimForm.value.end = p.end;
+      if (typeof p.accurate === "boolean") trimForm.value.accurate = p.accurate;
+    } else if (target.stepType === "change_speed") {
+      if (typeof p.speed === "number") speedForm.value.speed = p.speed;
+      if (typeof p.audio_mode === "string") speedForm.value.audio_mode = p.audio_mode;
+      if (typeof p.audio_speed === "number") speedForm.value.audio_speed = p.audio_speed;
+      if (typeof p.keep_pitch === "boolean") speedForm.value.keep_pitch = p.keep_pitch;
+    } else if (target.stepType === "multi_trim") {
+      multiTouched.value = true;
+      if (p.mode === "cut" || p.mode === "keep") multiForm.value.mode = p.mode;
+      if (Array.isArray(p.segments)) {
+        multiForm.value.segments = p.segments.map((s) => ({
+          start: Number((s as { start?: number }).start) || 0,
+          end: Number((s as { end?: number }).end) || 0,
+        }));
+      }
+    } else if (target.stepType === "reverse") {
+      reverseTouched.value = true;
+      if (p.mode === "reverse" || p.mode === "boomerang") reverseForm.value.mode = p.mode;
+      if (typeof p.mute === "boolean") reverseForm.value.mute = p.mute;
+    }
+    queueMicrotask(() => {
+      suppressAuto.value = false;
+    });
+  },
+  { immediate: true }
 );
 
 const applyStartTimecode = () => {
@@ -413,8 +671,21 @@ const runOp = async (op: string) => {
     params.start = roundMs(trimForm.value.start);
     params.end = roundMs(trimForm.value.end);
     params.accurate = !!trimForm.value.accurate;
+  } else if (op === "multi_trim") {
+    params.mode = multiForm.value.mode;
+    params.segments = multiForm.value.segments.map((s) => ({
+      start: roundMs(s.start),
+      end: roundMs(s.end),
+    }));
+    params.duration = queueStore.selectedMediaInfo?.duration || 0;
+  } else if (op === "reverse") {
+    params.mode = reverseForm.value.mode;
+    params.mute = reverseForm.value.mute;
   } else if (op === "split") {
     params.chunk_duration = splitForm.value.chunk_duration;
+  } else if (op === "reverse") {
+    params.mode = reverseForm.value.mode;
+    params.mute = reverseForm.value.mute;
   } else if (op === "change_speed") {
     params.speed = speedForm.value.speed;
     params.audio_mode = speedForm.value.audio_mode;
@@ -437,8 +708,21 @@ const runBatch = async (op: string) => {
     params.start = roundMs(trimForm.value.start);
     params.end = roundMs(trimForm.value.end);
     params.accurate = !!trimForm.value.accurate;
+  } else if (op === "multi_trim") {
+    params.mode = multiForm.value.mode;
+    params.segments = multiForm.value.segments.map((s) => ({
+      start: roundMs(s.start),
+      end: roundMs(s.end),
+    }));
+    params.duration = queueStore.selectedMediaInfo?.duration || 0;
+  } else if (op === "reverse") {
+    params.mode = reverseForm.value.mode;
+    params.mute = reverseForm.value.mute;
   } else if (op === "split") {
     params.chunk_duration = splitForm.value.chunk_duration;
+  } else if (op === "reverse") {
+    params.mode = reverseForm.value.mode;
+    params.mute = reverseForm.value.mute;
   } else if (op === "change_speed") {
     params.speed = speedForm.value.speed;
     params.audio_mode = speedForm.value.audio_mode;

@@ -2,7 +2,7 @@
 ; Inno Setup Script for ClipForge
 ; ========================================================
 #define MyAppName "ClipForge"
-#define MyAppVersion "0.5.0"
+#define MyAppVersion "0.6.0"
 #define MyAppPublisher "ClipForge"
 #define MyAppExeName "clipforge.exe"
 #define MyAppIcon "app_icon.ico"

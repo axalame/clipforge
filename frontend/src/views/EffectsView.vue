@@ -242,6 +242,7 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('add_watermark')">{{ t('btn_wm_file') }}</n-button>
         <n-button secondary @click="runBatch('add_watermark')">{{ t('btn_speed_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('add_watermark')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
 
@@ -318,6 +319,7 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('add_text_overlay')">{{ t('btn_text_file') }}</n-button>
         <n-button secondary @click="runBatch('add_text_overlay')">{{ t('btn_speed_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('add_text_overlay')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
 
@@ -434,6 +436,7 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('add_timestamp')">{{ t('btn_ts_file') }}</n-button>
         <n-button secondary @click="runBatch('add_timestamp')">{{ t('btn_speed_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('add_timestamp')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
 
@@ -471,7 +474,10 @@
           <n-slider v-model:value="blurForm.intensity" :min="10" :max="100" />
         </div>
       </div>
-      <n-button type="primary" @click="runOp('blur_video')">{{ t('btn_blur_file') }}</n-button>
+      <n-flex :size="10">
+        <n-button type="primary" @click="runOp('blur_video')">{{ t('btn_blur_file') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('blur_video')">+ {{ t('btn_add_to_chain') }}</n-button>
+      </n-flex>
     </div>
 
     <!-- PIP Form -->
@@ -492,13 +498,16 @@
           <n-slider v-model:value="pipForm.scale" :min="10" :max="80" />
         </div>
       </div>
-      <n-button type="primary" @click="runOp('overlay')">{{ t('btn_pip_file') }}</n-button>
+      <n-flex :size="10">
+        <n-button type="primary" @click="runOp('overlay')">{{ t('btn_pip_file') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('overlay')">+ {{ t('btn_add_to_chain') }}</n-button>
+      </n-flex>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   NButton,
@@ -514,12 +523,14 @@ import {
 } from "naive-ui";
 import { useQueueStore } from "@/stores/queue";
 import { useConfigStore } from "@/stores/config";
+import { usePipelineStore } from "@/stores/pipeline";
 import { apiClient } from "@/api/client";
 
 const { t } = useI18n();
 const message = useMessage();
 const queueStore = useQueueStore();
 const configStore = useConfigStore();
+const pipelineStore = usePipelineStore();
 
 const subFx = ref<"watermark" | "text" | "timestamp" | "blur" | "pip">("watermark");
 
@@ -623,6 +634,183 @@ const pipForm = ref({
   x_pct: 85,
   y_pct: 15,
 });
+
+const suppressAuto = ref(false);
+const blurTouched = ref(false);
+
+const buildStepParams = (
+  op: "add_watermark" | "add_text_overlay" | "add_timestamp" | "blur_video" | "overlay"
+): Record<string, unknown> => {
+  if (op === "add_watermark") {
+    return {
+      watermark_file: wmForm.value.path,
+      opacity: wmForm.value.opacity,
+      size: wmForm.value.size,
+      position: wmForm.value.position,
+      x_pct: wmForm.value.x_pct,
+      y_pct: wmForm.value.y_pct,
+    };
+  }
+  if (op === "add_text_overlay") {
+    return {
+      text: textForm.value.text,
+      fontsize: textForm.value.fontsize,
+      color: textForm.value.color,
+      position: textForm.value.position,
+      x_pct: textForm.value.x_pct,
+      y_pct: textForm.value.y_pct,
+      use_box: !!textForm.value.use_box,
+    };
+  }
+  if (op === "add_timestamp") {
+    const out: Record<string, unknown> = {
+      format: tsForm.value.format,
+      time_mode: tsForm.value.time_mode,
+      fontsize: tsForm.value.fontsize,
+      color: tsForm.value.color,
+      position: tsForm.value.position,
+      x_pct: tsForm.value.x_pct,
+      y_pct: tsForm.value.y_pct,
+      use_box: !!tsForm.value.use_box,
+    };
+    if (tsForm.value.time_mode === "manual") {
+      out.start_timestamp = Math.floor((tsForm.value.manual_datetime || Date.now()) / 1000);
+    }
+    return out;
+  }
+  if (op === "blur_video") {
+    return {
+      effect: blurForm.value.effect,
+      intensity: blurForm.value.intensity,
+      x: blurForm.value.x,
+      y: blurForm.value.y,
+      w: blurForm.value.w,
+      h: blurForm.value.h,
+    };
+  }
+  return {
+    pip_file: pipForm.value.path,
+    scale: pipForm.value.scale,
+    position: pipForm.value.position,
+    x_pct: pipForm.value.x_pct,
+    y_pct: pipForm.value.y_pct,
+  };
+};
+
+const pushToPipeline = (
+  op: "add_watermark" | "add_text_overlay" | "add_timestamp" | "blur_video" | "overlay"
+) => {
+  if (op === "add_watermark" && !wmForm.value.path.trim()) {
+    message.warning(t("msg_no_wm_file"));
+    return;
+  }
+  if (op === "overlay" && !pipForm.value.path.trim()) {
+    message.warning(t("msg_no_pip_file"));
+    return;
+  }
+  pipelineStore.addManualStep(op, buildStepParams(op));
+  message.success(t("msg_added_to_chain"));
+};
+
+watch(
+  wmForm,
+  () => {
+    if (suppressAuto.value) return;
+    if (wmForm.value.path.trim()) {
+      pipelineStore.upsertAutoStep("add_watermark", buildStepParams("add_watermark"));
+    } else {
+      pipelineStore.removeAutoStepIfReverted("add_watermark");
+    }
+  },
+  { deep: true }
+);
+
+watch(
+  textForm,
+  () => {
+    if (suppressAuto.value) return;
+    if (textForm.value.text.trim()) {
+      pipelineStore.upsertAutoStep("add_text_overlay", buildStepParams("add_text_overlay"));
+    } else {
+      pipelineStore.removeAutoStepIfReverted("add_text_overlay");
+    }
+  },
+  { deep: true }
+);
+
+watch(
+  blurForm,
+  () => {
+    if (suppressAuto.value || !blurTouched.value) return;
+    pipelineStore.upsertAutoStep("blur_video", buildStepParams("blur_video"));
+  },
+  { deep: true }
+);
+
+watch(
+  pipForm,
+  () => {
+    if (suppressAuto.value) return;
+    if (pipForm.value.path.trim()) {
+      pipelineStore.upsertAutoStep("overlay", buildStepParams("overlay"));
+    } else {
+      pipelineStore.removeAutoStepIfReverted("overlay");
+    }
+  },
+  { deep: true }
+);
+
+watch(
+  () => pipelineStore.pendingNavTarget?.nonce,
+  () => {
+    const target = pipelineStore.consumePendingFor("effects");
+    if (!target) return;
+    suppressAuto.value = true;
+    subFx.value = target.subtab as typeof subFx.value;
+    const p = target.params;
+    if (target.stepType === "add_watermark") {
+      if (typeof p.watermark_file === "string") wmForm.value.path = p.watermark_file;
+      if (typeof p.opacity === "number") wmForm.value.opacity = p.opacity;
+      if (typeof p.size === "number") wmForm.value.size = p.size;
+      if (typeof p.position === "string") wmForm.value.position = p.position;
+      if (typeof p.x_pct === "number") wmForm.value.x_pct = p.x_pct;
+      if (typeof p.y_pct === "number") wmForm.value.y_pct = p.y_pct;
+    } else if (target.stepType === "add_text_overlay") {
+      if (typeof p.text === "string") textForm.value.text = p.text;
+      if (typeof p.fontsize === "number") textForm.value.fontsize = p.fontsize;
+      if (typeof p.color === "string") textForm.value.color = p.color;
+      if (typeof p.position === "string") textForm.value.position = p.position;
+      if (typeof p.x_pct === "number") textForm.value.x_pct = p.x_pct;
+      if (typeof p.y_pct === "number") textForm.value.y_pct = p.y_pct;
+      if (typeof p.use_box === "boolean") textForm.value.use_box = p.use_box;
+    } else if (target.stepType === "add_timestamp") {
+      if (typeof p.format === "string") tsForm.value.format = p.format;
+      if (p.time_mode === "auto" || p.time_mode === "manual") tsForm.value.time_mode = p.time_mode;
+      if (typeof p.fontsize === "number") tsForm.value.fontsize = p.fontsize;
+      if (typeof p.color === "string") tsForm.value.color = p.color;
+      if (typeof p.x_pct === "number") tsForm.value.x_pct = p.x_pct;
+      if (typeof p.y_pct === "number") tsForm.value.y_pct = p.y_pct;
+      if (typeof p.use_box === "boolean") tsForm.value.use_box = p.use_box;
+    } else if (target.stepType === "blur_video") {
+      blurTouched.value = true;
+      if (typeof p.effect === "string") blurForm.value.effect = p.effect;
+      if (typeof p.intensity === "number") blurForm.value.intensity = p.intensity;
+      if (typeof p.x === "number") blurForm.value.x = p.x;
+      if (typeof p.y === "number") blurForm.value.y = p.y;
+      if (typeof p.w === "number") blurForm.value.w = p.w;
+      if (typeof p.h === "number") blurForm.value.h = p.h;
+    } else if (target.stepType === "overlay") {
+      if (typeof p.pip_file === "string") pipForm.value.path = p.pip_file;
+      if (typeof p.scale === "number") pipForm.value.scale = p.scale;
+      if (typeof p.x_pct === "number") pipForm.value.x_pct = p.x_pct;
+      if (typeof p.y_pct === "number") pipForm.value.y_pct = p.y_pct;
+    }
+    queueMicrotask(() => {
+      suppressAuto.value = false;
+    });
+  },
+  { immediate: true }
+);
 
 const stageRef = ref<HTMLElement | null>(null);
 const stageMode = ref<string | null>(null);
@@ -782,6 +970,7 @@ const onStageMouseDown = (e: MouseEvent) => {
 
   if (subFx.value === "blur") {
     stageMode.value = "draw_blur";
+    blurTouched.value = true;
     dragStart.value = { x: clickX, y: clickY };
     const { w: vW, h: vH } = getVideoDims();
     blurForm.value.x = Math.round((clickX / rect.width) * vW);
@@ -818,6 +1007,7 @@ const onStartDragPip = () => { stageMode.value = "drag_pip"; };
 
 const onStartMoveBlur = (e: MouseEvent) => {
   stageMode.value = "move_blur";
+  blurTouched.value = true;
   dragStart.value = {
     mouseX: e.clientX,
     mouseY: e.clientY,
@@ -828,6 +1018,7 @@ const onStartMoveBlur = (e: MouseEvent) => {
 
 const onStartResizeBlur = (e: MouseEvent) => {
   stageMode.value = "resize_blur";
+  blurTouched.value = true;
   dragStart.value = {
     mouseX: e.clientX,
     mouseY: e.clientY,
@@ -966,11 +1157,15 @@ const stopListeners = () => {
 
 onMounted(() => {
   startListeners();
+  suppressAuto.value = true;
   const dims = getVideoDims();
   blurForm.value.x = Math.round(dims.w * 0.25);
   blurForm.value.y = Math.round(dims.h * 0.25);
   blurForm.value.w = Math.round(dims.w * 0.5) - (Math.round(dims.w * 0.5) % 2);
   blurForm.value.h = Math.round(dims.h * 0.5) - (Math.round(dims.h * 0.5) % 2);
+  queueMicrotask(() => {
+    suppressAuto.value = false;
+  });
 });
 
 onActivated(() => {

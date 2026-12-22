@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import { i18n } from "@/locales";
 import { useConfigStore } from "@/stores/config";
+import { useQueueStore } from "@/stores/queue";
 import type {
   BatchCompletePayload,
   BatchFileStartPayload,
@@ -24,6 +25,8 @@ interface BackendWindowCallbacks {
   onBatchFileStart?: (d: BatchFileStartPayload) => void;
   onBatchComplete?: (d: BatchCompletePayload) => void;
   onComponentProgress?: (data: ComponentProgressPayload) => void;
+  onDragState?: (active: boolean) => void;
+  onFilesDropped?: (paths: string[]) => void;
 }
 
 export const useTaskStore = defineStore("task", () => {
@@ -35,6 +38,7 @@ export const useTaskStore = defineStore("task", () => {
   const metricsText = ref<string>("");
   const latestOutput = ref<string>("");
   const terminalLogs = ref<string>("");
+  const isDraggingOver = ref<boolean>(false);
 
   // Load download history and recover items left stuck in "downloading" after an abrupt exit
   const loadHistory = (): DownloadHistoryItem[] => {
@@ -95,6 +99,25 @@ export const useTaskStore = defineStore("task", () => {
 
     win.onComponentProgress = (data: ComponentProgressPayload) => {
       configStore.handleComponentProgress(data);
+    };
+
+    const queueStore = useQueueStore();
+    win.onDragState = (active: boolean) => {
+      isDraggingOver.value = active;
+    };
+    win.onFilesDropped = (paths: string[]) => {
+      isDraggingOver.value = false;
+      const media = paths.filter((p) =>
+        /\.(mp4|mkv|webm|mov|avi|flv|wmv|ts|m4v|mp3|wav|ogg|m4a|flac|aac|opus)$/i.test(p),
+      );
+      if (media.length > 0) {
+        queueStore.addFiles(media);
+        showAppNotification(
+          "info",
+          t("dnd_added_title") || "Файлы добавлены",
+          `${media.length} ${t("dnd_added_suffix") || "файл(ов) добавлено в очередь"}`,
+        );
+      }
     };
 
     win.onTaskStarted = (d: TaskStartedPayload) => {
@@ -241,6 +264,7 @@ export const useTaskStore = defineStore("task", () => {
     metricsText,
     latestOutput,
     terminalLogs,
+    isDraggingOver,
     downloadHistory,
     addHistoryItem,
     clearHistory,

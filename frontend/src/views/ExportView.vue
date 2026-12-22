@@ -55,7 +55,7 @@
             <n-input-number v-model:value="compForm.target_size_mb" :min="1" :max="4000" style="width:140px;" />
             <span style="font-size:13px; color:var(--text-sub);">MB</span>
           </div>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
             <n-button
               size="tiny"
               :secondary="compForm.target_size_mb !== 10"
@@ -89,12 +89,30 @@
               {{ t('preset_100mb') }}
             </n-button>
           </div>
+          <n-checkbox
+            v-if="supportsTwoPass"
+            v-model:checked="compForm.two_pass"
+          >
+            {{ t('two_pass_label') }}
+          </n-checkbox>
         </div>
       </div>
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('compress')">{{ t('btn_compress_selected') }}</n-button>
         <n-button secondary @click="runBatch('compress')">{{ t('btn_compress_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('compress')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
+
+      <BeforeAfterSlider
+        v-if="queueStore.activeFilePath"
+        style="margin-top:16px;"
+        :file-path="queueStore.activeFilePath"
+        :timestamp="previewTime"
+        mode="compress"
+        :val="compForm.mode === 'crf' ? compForm.crf : 28"
+        :before-label="t('compare_before')"
+        :after-label="t('compare_after')"
+      />
     </div>
 
     <!-- Convert Form -->
@@ -111,6 +129,7 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('convert')">{{ t('btn_convert_selected') }}</n-button>
         <n-button secondary @click="runBatch('convert')">{{ t('btn_convert_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('convert')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
 
@@ -189,13 +208,16 @@
           <n-input v-model:value="metaForm.comment" :placeholder="t('meta_comment_ph')" />
         </div>
       </div>
-      <n-button type="primary" @click="runOp('apply_metadata')">{{ t('btn_meta_file') }}</n-button>
+      <n-flex :size="10">
+        <n-button type="primary" @click="runOp('apply_metadata')">{{ t('btn_meta_file') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('apply_metadata')">+ {{ t('btn_add_to_chain') }}</n-button>
+      </n-flex>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   NButton,
@@ -203,17 +225,21 @@ import {
   NInput,
   NInputNumber,
   NSelect,
+  NCheckbox,
   NFlex,
   useMessage,
 } from "naive-ui";
+import BeforeAfterSlider from "@/components/BeforeAfterSlider.vue";
 import { useQueueStore } from "@/stores/queue";
 import { useConfigStore } from "@/stores/config";
+import { usePipelineStore } from "@/stores/pipeline";
 import { apiClient } from "@/api/client";
 
 const { t } = useI18n();
 const message = useMessage();
 const queueStore = useQueueStore();
 const configStore = useConfigStore();
+const pipelineStore = usePipelineStore();
 
 const subExport = ref<"compress" | "convert" | "gif" | "meta">("compress");
 
@@ -223,6 +249,16 @@ const compForm = ref({
   preset: "medium",
   crf: 23,
   target_size_mb: 25,
+  two_pass: true,
+});
+
+const supportsTwoPass = computed(() =>
+  ["libx264", "libx265", "libvpx-vp9"].includes(compForm.value.codec),
+);
+
+const previewTime = computed(() => {
+  const dur = queueStore.selectedMediaInfo?.duration || 0;
+  return dur > 4 ? Math.round(dur * 0.25) : 1.0;
 });
 
 const convForm = ref({
@@ -244,18 +280,90 @@ const metaForm = ref({
   comment: "",
 });
 
+const suppressAuto = ref(false);
+
+const buildStepParams = (op: "compress" | "convert" | "apply_metadata"): Record<string, unknown> => {
+  if (op === "compress") {
+    return {
+      codec: compForm.value.codec,
+      preset: compForm.value.preset,
+      crf: compForm.value.crf,
+      target_size_mb: compForm.value.mode === "size" ? compForm.value.target_size_mb : 0,
+    };
+  }
+  if (op === "convert") {
+    return { format: convForm.value.format };
+  }
+  return {
+    title: metaForm.value.title,
+    artist: metaForm.value.artist,
+    comment: metaForm.value.comment,
+  };
+};
+
+const pushToPipeline = (op: "compress" | "convert" | "apply_metadata") => {
+  pipelineStore.addManualStep(op, buildStepParams(op));
+  message.success(t("msg_added_to_chain"));
+};
+
+watch(
+  metaForm,
+  () => {
+    if (suppressAuto.value) return;
+    const hasMeta =
+      metaForm.value.title.trim() !== "" ||
+      metaForm.value.artist.trim() !== "" ||
+      metaForm.value.comment.trim() !== "";
+    if (hasMeta) {
+      pipelineStore.upsertAutoStep("apply_metadata", buildStepParams("apply_metadata"));
+    } else {
+      pipelineStore.removeAutoStepIfReverted("apply_metadata");
+    }
+  },
+  { deep: true }
+);
+
+watch(
+  () => pipelineStore.pendingNavTarget?.nonce,
+  () => {
+    const target = pipelineStore.consumePendingFor("export");
+    if (!target) return;
+    suppressAuto.value = true;
+    subExport.value = target.subtab as typeof subExport.value;
+    const p = target.params;
+    if (target.stepType === "compress") {
+      if (typeof p.codec === "string") compForm.value.codec = p.codec;
+      if (typeof p.preset === "string") compForm.value.preset = p.preset;
+      if (typeof p.crf === "number") compForm.value.crf = p.crf;
+      if (typeof p.target_size_mb === "number" && p.target_size_mb > 0) {
+        compForm.value.mode = "size";
+        compForm.value.target_size_mb = p.target_size_mb;
+      } else {
+        compForm.value.mode = "crf";
+      }
+    } else if (target.stepType === "convert") {
+      if (typeof p.format === "string") convForm.value.format = p.format;
+    } else if (target.stepType === "apply_metadata") {
+      if (typeof p.title === "string") metaForm.value.title = p.title;
+      if (typeof p.artist === "string") metaForm.value.artist = p.artist;
+      if (typeof p.comment === "string") metaForm.value.comment = p.comment;
+    }
+    queueMicrotask(() => {
+      suppressAuto.value = false;
+    });
+  },
+  { immediate: true }
+);
+
 const containerOptions = computed(() => [
   { label: "MP4 (H.264 / AAC)", value: "mp4" },
   { label: t("opt_container_mkv"), value: "mkv" },
   { label: "WEBM (VP9 / Opus)", value: "webm" },
 ]);
 
-const codecOptions = computed(() => [
-  { label: t("opt_codec_h264"), value: "libx264" },
-  { label: t("opt_codec_h265"), value: "libx265" },
-  { label: t("opt_codec_nvenc_h264"), value: "h264_nvenc" },
-  { label: t("opt_codec_nvenc_hevc"), value: "hevc_nvenc" },
-]);
+const codecOptions = computed(() =>
+  configStore.encoders.map((e) => ({ label: e.label, value: e.value })),
+);
 
 const presetOptions = computed(() => [
   { label: t("opt_preset_ultrafast"), value: "ultrafast" },
@@ -287,6 +395,7 @@ const buildParams = (op: string) => {
     if (compForm.value.mode === "size") {
       p.target_size_mb = compForm.value.target_size_mb;
       p.duration = queueStore.selectedMediaInfo?.duration || 0;
+      p.two_pass = supportsTwoPass.value && compForm.value.two_pass;
     } else {
       p.crf = compForm.value.crf;
     }

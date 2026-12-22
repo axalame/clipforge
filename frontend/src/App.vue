@@ -8,6 +8,15 @@
       <n-message-provider placement="bottom-right">
         <AppNotifier>
           <div class="studio-shell">
+            <!-- Drag & Drop Fullscreen Overlay -->
+            <div v-if="taskStore.isDraggingOver" class="dnd-overlay">
+              <div class="dnd-overlay-box">
+                <div class="dnd-icon">+</div>
+                <div class="dnd-title">{{ t("dnd_overlay_title") }}</div>
+                <div class="dnd-desc">{{ t("dnd_overlay_desc") }}</div>
+              </div>
+            </div>
+
             <!-- 1. LEFT STUDIO SIDEBAR -->
             <Sidebar />
 
@@ -24,6 +33,9 @@
                   </keep-alive>
                 </div>
               </main>
+
+              <!-- Live Auto-Collected Pipeline Strip -->
+              <PipelineStrip />
 
               <!-- Bottom Studio Render Bar -->
               <footer class="studio-render-bar">
@@ -102,6 +114,7 @@ import { showAppNotification } from "@/utils/notification";
 import Sidebar from "@/components/layout/Sidebar.vue";
 import Topbar from "@/components/layout/Topbar.vue";
 import AppNotifier from "@/components/layout/AppNotifier.vue";
+import PipelineStrip from "@/components/layout/PipelineStrip.vue";
 
 import DownloaderView from "@/views/DownloaderView.vue";
 import TrimView from "@/views/TrimView.vue";
@@ -109,6 +122,7 @@ import GeometryView from "@/views/GeometryView.vue";
 import EffectsView from "@/views/EffectsView.vue";
 import AudioView from "@/views/AudioView.vue";
 import ExportView from "@/views/ExportView.vue";
+import PipelineView from "@/views/PipelineView.vue";
 import MediaView from "@/views/MediaView.vue";
 import SettingsView from "@/views/SettingsView.vue";
 
@@ -250,6 +264,8 @@ const activeViewComponent = computed(() => {
       return AudioView;
     case "export":
       return ExportView;
+    case "pipeline":
+      return PipelineView;
     case "media":
       return MediaView;
     case "settings":

@@ -8,6 +8,12 @@
       <button class="subtab-btn" :class="{ 'is-active': subAudio === 'mute' }" @click="subAudio = 'mute'">{{ t('sub_audio_mute') }}</button>
     </div>
 
+    <WaveformTimeline
+      v-if="queueStore.activeFilePath && (subAudio === 'loudnorm' || subAudio === 'silence')"
+      :file-path="queueStore.activeFilePath"
+      :duration="queueStore.selectedMediaInfo?.duration || 0"
+    />
+
     <!-- Loudnorm -->
     <div v-if="subAudio === 'loudnorm'" class="studio-panel">
       <div class="panel-header">
@@ -77,6 +83,7 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('normalize_audio')">{{ t('btn_norm_file') }}</n-button>
         <n-button secondary @click="runBatch('normalize_audio')">{{ t('btn_norm_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('normalize_audio')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
 
@@ -119,7 +126,10 @@
           <n-button secondary @click="pickAudio">{{ t('browse') }}</n-button>
         </n-flex>
       </div>
-      <n-button type="primary" @click="runOp('replace_audio')">{{ t('btn_replace_audio') }}</n-button>
+      <n-flex :size="10">
+        <n-button type="primary" @click="runOp('replace_audio')">{{ t('btn_replace_audio') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('replace_audio')">+ {{ t('btn_add_to_chain') }}</n-button>
+      </n-flex>
     </div>
 
     <!-- Extract Audio -->
@@ -193,13 +203,14 @@
       <n-flex :size="10">
         <n-button type="primary" @click="runOp('mute_video')">{{ t('btn_mute_file') }}</n-button>
         <n-button secondary @click="runBatch('mute_video')">{{ t('btn_mute_queue') }}</n-button>
+        <n-button quaternary @click="pushToPipeline('mute_video')">+ {{ t('btn_add_to_chain') }}</n-button>
       </n-flex>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   NButton,
@@ -212,12 +223,15 @@ import {
 } from "naive-ui";
 import { useQueueStore } from "@/stores/queue";
 import { useConfigStore } from "@/stores/config";
+import { usePipelineStore } from "@/stores/pipeline";
 import { apiClient } from "@/api/client";
+import WaveformTimeline from "@/components/WaveformTimeline.vue";
 
 const { t } = useI18n();
 const message = useMessage();
 const queueStore = useQueueStore();
 const configStore = useConfigStore();
+const pipelineStore = usePipelineStore();
 
 const subAudio = ref<"loudnorm" | "silence" | "replace" | "extract" | "mute">("loudnorm");
 
@@ -242,6 +256,61 @@ const audioForm = ref({
   path: "",
 });
 
+const suppressAuto = ref(false);
+
+const buildStepParams = (op: "normalize_audio" | "replace_audio" | "mute_video"): Record<string, unknown> => {
+  if (op === "normalize_audio") {
+    return { i: loudnormForm.value.i, tp: loudnormForm.value.tp, lra: loudnormForm.value.lra };
+  }
+  if (op === "replace_audio") {
+    return { audio_file: audioForm.value.path };
+  }
+  return {};
+};
+
+const pushToPipeline = (op: "normalize_audio" | "replace_audio" | "mute_video") => {
+  if (op === "replace_audio" && !audioForm.value.path.trim()) {
+    message.warning(t("msg_no_audio_file"));
+    return;
+  }
+  pipelineStore.addManualStep(op, buildStepParams(op));
+  message.success(t("msg_added_to_chain"));
+};
+
+watch(
+  () => audioForm.value.path,
+  (val) => {
+    if (suppressAuto.value) return;
+    if (val.trim()) {
+      pipelineStore.upsertAutoStep("replace_audio", { audio_file: val.trim() });
+    } else {
+      pipelineStore.removeAutoStepIfReverted("replace_audio");
+    }
+  }
+);
+
+watch(
+  () => pipelineStore.pendingNavTarget?.nonce,
+  () => {
+    const target = pipelineStore.consumePendingFor("audio");
+    if (!target) return;
+    suppressAuto.value = true;
+    subAudio.value = target.subtab as typeof subAudio.value;
+    const p = target.params;
+    if (target.stepType === "normalize_audio") {
+      if (typeof p.i === "number") loudnormForm.value.i = p.i;
+      if (typeof p.tp === "number") loudnormForm.value.tp = p.tp;
+      if (typeof p.lra === "number") loudnormForm.value.lra = p.lra;
+    } else if (target.stepType === "replace_audio") {
+      if (typeof p.audio_file === "string") audioForm.value.path = p.audio_file;
+    }
+    queueMicrotask(() => {
+      suppressAuto.value = false;
+    });
+  },
+  { immediate: true }
+);
+
 const onLoudnormPresetChange = (preset: string) => {
   loudnormForm.value.preset = preset;
   if (preset === "-14") {
@@ -260,6 +329,9 @@ const onLoudnormPresetChange = (preset: string) => {
     loudnormForm.value.i = -24.0;
     loudnormForm.value.tp = -2.0;
     loudnormForm.value.lra = 7.0;
+  }
+  if (!suppressAuto.value) {
+    pipelineStore.upsertAutoStep("normalize_audio", buildStepParams("normalize_audio"));
   }
 };
 

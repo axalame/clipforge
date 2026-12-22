@@ -292,82 +292,113 @@ pub fn build_ytdlp_command(
     }
 
     let is_audio_only = params["extract_audio"].as_bool().unwrap_or(false);
+    let is_subs_only = params["subs_only"].as_bool().unwrap_or(false);
+    let is_thumb_only = params["thumb_only"].as_bool().unwrap_or(false);
+    let allow_playlist = params["playlist"].as_bool().unwrap_or(false);
     let height = params["height"].as_i64().unwrap_or(0);
 
-    let format_arg = if is_audio_only {
-        if let Some(custom_fmt) = params["format_id"].as_str().filter(|s| !s.is_empty()) {
-            let base_aid = custom_fmt.replace("-drc", "");
-            if base_aid != custom_fmt {
-                format!("{}/{}/bestaudio/best", custom_fmt, base_aid)
-            } else {
-                format!("{}/bestaudio/best", custom_fmt)
-            }
-        } else {
-            "bestaudio/best".to_string()
+    if is_subs_only || is_thumb_only {
+        cmd.push("--skip-download".to_string());
+        if is_subs_only {
+            let sub_langs = params["sub_langs"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("ru,en");
+            cmd.extend(vec![
+                "--write-subs".to_string(),
+                "--write-auto-subs".to_string(),
+                "--sub-format".to_string(),
+                "srt/best".to_string(),
+                "--convert-subs".to_string(),
+                "srt".to_string(),
+                "--sub-langs".to_string(),
+                sub_langs.to_string(),
+            ]);
         }
-    } else if let Some(custom_fmt) = params["format_id"].as_str().filter(|s| !s.is_empty()) {
-        if custom_fmt.contains('+') {
-            let parts: Vec<&str> = custom_fmt.split('+').collect();
-            let vid = parts[0].trim();
-            let aid = parts[1].trim();
-            let base_aid = aid.replace("-drc", "");
-
-            let height_fallback = if height > 0 {
-                format!("bestvideo[height<={}]+bestaudio/", height)
-            } else {
-                String::new()
-            };
-
-            if base_aid != aid {
-                format!(
-                    "{}+{}/{}+{}/{}+bestaudio/bestvideo+{}/bestvideo+{}/{}bestvideo+bestaudio/best",
-                    vid, aid, vid, base_aid, vid, aid, base_aid, height_fallback
-                )
-            } else {
-                format!(
-                    "{}+{}/{}+bestaudio/bestvideo+{}/{}bestvideo+bestaudio/best",
-                    vid, aid, vid, aid, height_fallback
-                )
-            }
-        } else {
-            let height_fallback = if height > 0 {
-                format!("bestvideo[height<={}]+bestaudio/", height)
-            } else {
-                String::new()
-            };
-            format!("{}/{}bestvideo/best", custom_fmt, height_fallback)
+        if is_thumb_only {
+            cmd.extend(vec![
+                "--write-thumbnail".to_string(),
+                "--convert-thumbnails".to_string(),
+                "jpg".to_string(),
+            ]);
         }
     } else {
-        match quality {
-            "best" => "bestvideo+bestaudio/best".to_string(),
-            "4K" => "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best".to_string(),
-            "1440p" => "bestvideo[height<=1440]+bestaudio/best[height<=1440]/best".to_string(),
-            "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best".to_string(),
-            "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]/best".to_string(),
-            "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]/best".to_string(),
-            _ => "bestvideo+bestaudio/best".to_string(),
+        let format_arg = if is_audio_only {
+            if let Some(custom_fmt) = params["format_id"].as_str().filter(|s| !s.is_empty()) {
+                let base_aid = custom_fmt.replace("-drc", "");
+                if base_aid != custom_fmt {
+                    format!("{}/{}/bestaudio/best", custom_fmt, base_aid)
+                } else {
+                    format!("{}/bestaudio/best", custom_fmt)
+                }
+            } else {
+                "bestaudio/best".to_string()
+            }
+        } else if let Some(custom_fmt) = params["format_id"].as_str().filter(|s| !s.is_empty()) {
+            if custom_fmt.contains('+') {
+                let parts: Vec<&str> = custom_fmt.split('+').collect();
+                let vid = parts[0].trim();
+                let aid = parts[1].trim();
+                let base_aid = aid.replace("-drc", "");
+
+                let height_fallback = if height > 0 {
+                    format!("bestvideo[height<={}]+bestaudio/", height)
+                } else {
+                    String::new()
+                };
+
+                if base_aid != aid {
+                    format!(
+                        "{}+{}/{}+{}/{}+bestaudio/bestvideo+{}/bestvideo+{}/{}bestvideo+bestaudio/best",
+                        vid, aid, vid, base_aid, vid, aid, base_aid, height_fallback
+                    )
+                } else {
+                    format!(
+                        "{}+{}/{}+bestaudio/bestvideo+{}/{}bestvideo+bestaudio/best",
+                        vid, aid, vid, aid, height_fallback
+                    )
+                }
+            } else {
+                let height_fallback = if height > 0 {
+                    format!("bestvideo[height<={}]+bestaudio/", height)
+                } else {
+                    String::new()
+                };
+                format!("{}/{}bestvideo/best", custom_fmt, height_fallback)
+            }
+        } else {
+            match quality {
+                "best" => "bestvideo+bestaudio/best".to_string(),
+                "4K" => "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best".to_string(),
+                "1440p" => "bestvideo[height<=1440]+bestaudio/best[height<=1440]/best".to_string(),
+                "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best".to_string(),
+                "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]/best".to_string(),
+                "480p" => "bestvideo[height<=480]+bestaudio/best[height<=480]/best".to_string(),
+                _ => "bestvideo+bestaudio/best".to_string(),
+            }
+        };
+
+        cmd.extend(vec!["-f".to_string(), format_arg]);
+
+        if is_audio_only {
+            cmd.extend(vec![
+                "-x".to_string(),
+                "--audio-format".to_string(),
+                "mp3".to_string(),
+            ]);
+        } else {
+            cmd.extend(vec![
+                "--merge-output-format".to_string(),
+                container.to_string(),
+            ]);
         }
-    };
-
-    cmd.extend(vec!["-f".to_string(), format_arg]);
-
-    if is_audio_only {
-        cmd.extend(vec![
-            "-x".to_string(),
-            "--audio-format".to_string(),
-            "mp3".to_string(),
-        ]);
-    } else {
-        cmd.extend(vec![
-            "--merge-output-format".to_string(),
-            container.to_string(),
-        ]);
     }
 
     let embed_subs = params["embed_subs"].as_bool().unwrap_or(false);
     let write_subs = params["write_subs"].as_bool().unwrap_or(false);
 
-    if embed_subs || write_subs {
+    if !is_subs_only && (embed_subs || write_subs) {
         let sub_langs = params["sub_langs"]
             .as_str()
             .map(str::trim)
@@ -385,14 +416,14 @@ pub fn build_ytdlp_command(
             sub_langs.to_string(),
         ]);
 
-        if embed_subs {
+        if embed_subs && !is_thumb_only {
             cmd.push("--embed-subs".to_string());
         }
     }
     if params["split_chapters"].as_bool().unwrap_or(false) {
         cmd.push("--split-chapters".to_string());
     }
-    if params["embed_thumbnail"].as_bool().unwrap_or(false) {
+    if !is_thumb_only && params["embed_thumbnail"].as_bool().unwrap_or(false) {
         cmd.push("--embed-thumbnail".to_string());
     }
     if params["embed_metadata"].as_bool().unwrap_or(false) {
@@ -430,7 +461,11 @@ pub fn build_ytdlp_command(
         out_dir.clone(),
         "-o".to_string(),
         out_template,
-        "--no-playlist".to_string(),
+        if allow_playlist {
+            "--yes-playlist".to_string()
+        } else {
+            "--no-playlist".to_string()
+        },
         "--socket-timeout".to_string(),
         "30".to_string(),
         "--newline".to_string(),
@@ -702,5 +737,34 @@ mod tests {
         let langs_idx = cmd.iter().position(|a| a == "--sub-langs").unwrap();
         assert_eq!(cmd[langs_idx + 1], "ru,en");
         assert!(cmd.iter().any(|a| a == "--split-chapters"));
+    }
+
+    #[test]
+    fn test_build_ytdlp_playlist_subs_only_and_thumb_only() {
+        let cfg = test_cfg();
+        let (cmd_pl, _) = build_ytdlp_command(
+            &json!({ "url": "https://www.youtube.com/playlist?list=PL123", "playlist": true }),
+            &cfg,
+        )
+        .unwrap();
+        assert!(cmd_pl.iter().any(|a| a == "--yes-playlist"));
+
+        let (cmd_subs, _) = build_ytdlp_command(
+            &json!({ "url": "https://www.youtube.com/watch?v=test", "subs_only": true, "sub_langs": "en" }),
+            &cfg,
+        )
+        .unwrap();
+        assert!(cmd_subs.iter().any(|a| a == "--skip-download"));
+        assert!(cmd_subs.iter().any(|a| a == "--write-subs"));
+        assert!(!cmd_subs.iter().any(|a| a == "-f"));
+
+        let (cmd_thumb, _) = build_ytdlp_command(
+            &json!({ "url": "https://www.youtube.com/watch?v=test", "thumb_only": true }),
+            &cfg,
+        )
+        .unwrap();
+        assert!(cmd_thumb.iter().any(|a| a == "--skip-download"));
+        assert!(cmd_thumb.iter().any(|a| a == "--write-thumbnail"));
+        assert!(!cmd_thumb.iter().any(|a| a == "-f"));
     }
 }

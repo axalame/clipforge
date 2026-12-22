@@ -170,6 +170,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     single_instance::register_main_window(&window, proxy.clone());
 
     // 4. Initialize API controller and bounded IPC worker pool
+    let dnd_state = app_state.clone();
+    let dnd_proxy = proxy.clone();
     let api = Arc::new(Api::new(app_state, proxy.clone()));
     let ipc_tx = spawn_ipc_pool(api.clone(), proxy.clone());
 
@@ -202,6 +204,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_url(&target_url)
         .with_devtools(cfg!(debug_assertions))
         .with_initialization_script(BRIDGE_JS)
+        .with_drag_drop_handler(move |event| {
+            match event {
+                wry::DragDropEvent::Enter { .. } => {
+                    let _ = dnd_proxy.send_event(UserEvent::EvalJs(
+                        "if (window.onDragState) window.onDragState(true);".to_string(),
+                    ));
+                }
+                wry::DragDropEvent::Leave => {
+                    let _ = dnd_proxy.send_event(UserEvent::EvalJs(
+                        "if (window.onDragState) window.onDragState(false);".to_string(),
+                    ));
+                }
+                wry::DragDropEvent::Drop { paths, .. } => {
+                    let _ = dnd_proxy.send_event(UserEvent::EvalJs(
+                        "if (window.onDragState) window.onDragState(false);".to_string(),
+                    ));
+                    let mut list = Vec::new();
+                    for p in paths {
+                        if p.is_file() {
+                            dnd_state.allow_path(&p);
+                            list.push(p.to_string_lossy().to_string());
+                        }
+                    }
+                    if !list.is_empty() {
+                        if let Ok(payload) = serde_json::to_string(&list) {
+                            let js = format!(
+                                "if (window.onFilesDropped) window.onFilesDropped({});",
+                                payload
+                            );
+                            let _ = dnd_proxy.send_event(UserEvent::EvalJs(js));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            false
+        })
         .with_ipc_handler(move |req| {
             if let Ok(val) = serde_json::from_str::<Value>(req.body()) {
                 let job = IpcRequest {
